@@ -1,20 +1,16 @@
-import { NextResponse } from "next/server";
+import { withAuth, json, errorJson } from "@/lib/api";
 import { getStatus } from "@/lib/sandbox/service";
 
-
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await withAuth(request, { csrf: false });
+  if (auth instanceof Response) return auth;
   try {
     const status = await getStatus();
-    return NextResponse.json(status);
+    return json(status);
   } catch (error) {
-    return NextResponse.json(
-      {
-        mode: "mock",
-        has_token: false,
-        hub_ok: false,
-        message: error instanceof Error ? error.message : "Status failed",
-      },
-      { status: 500 },
+    return errorJson(
+      error instanceof Error ? error.message : "Status failed",
+      500,
     );
   }
 }
