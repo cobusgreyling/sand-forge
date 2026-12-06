@@ -1,21 +1,23 @@
-# Shore
+# Shore (sand-forge)
 
-A long-term studio for [Hugging Face Sandboxes](https://huggingface.co/docs/huggingface_hub/guides/sandbox) — isolated cloud machines for running untrusted or AI-generated code.
+A long-term studio for [Hugging Face Sandboxes](https://huggingface.co/docs/huggingface_hub/guides/sandbox).
 
-Shore boots a sandbox, lets you run Python or shell snippets with live-looking output, and falls back to a local mock runtime when no Hugging Face token is configured.
+Create **owned** sandboxes, run Python/bash with **streamed** output, browse **files**, and call a stable **agent tool API**. Without `HF_TOKEN`, Shore stays usable via a safe mock simulation.
 
-## Why this exists
+## What works without a token
 
-Hugging Face Sandboxes (via `huggingface_hub`) give you Modal/E2B-style boxes on top of Jobs:
+- Sign-in (simulated locally via Cursor app identity)
+- Create / list / kill mock sandboxes (per-user, capped)
+- Run sample snippets (simulated stdout)
+- File list/read/write against the mock workspace
+- Agent tool actions against mock boxes
 
-```python
-from huggingface_hub import Sandbox
+## What needs `HF_TOKEN`
 
-with Sandbox.create(image="python:3.12") as sbx:
-    print(sbx.run("python -c 'print(40 + 2)'").stdout)
-```
-
-Shore wraps that into a durable app surface you can grow — agents, evals, file browsers, pool fan-out — without starting from a blank repo every time.
+- Real `Sandbox.create` on Hugging Face Jobs
+- Real argv execution inside the VM
+- Live file listing against `sbx.files.*`
+- GPU / non-mock images and flavors you can bill on HF
 
 ## Run locally
 
@@ -25,35 +27,59 @@ pip install -r requirements.txt
 npm run dev
 ```
 
-Open [http://127.0.0.1:4317](http://127.0.0.1:4317).
-
-### Live sandboxes
-
-Set `HF_TOKEN` (a Hugging Face token with Jobs access). Without it, Shore uses the **mock** runtime: the UI stays fully usable with simulated snippet output. Real execution happens only inside Hugging Face Sandboxes when a token is present.
+Open [http://localhost:4317](http://localhost:4317).
 
 ```bash
-export HF_TOKEN=hf_...
+export HF_TOKEN=hf_...   # optional — enables live sandboxes
 npm run dev
 ```
 
 ## Stack
 
 - Next.js (App Router) + TypeScript + Tailwind + shadcn/ui
-- Python bridge (`python/shore_bridge.py`) calling `huggingface_hub.Sandbox`
-- Mock sandbox store for zero-credential demos
+- Cursor app identity (`cursor/identity.ts`) for private/team publish
+- Python bridge (`python/shore_bridge.py`) → `huggingface_hub.Sandbox`
+- Persisted ownership registry in `.data/sandboxes.json`
 
-## API sketch
+## API
 
-| Method | Path | Purpose |
+| Method | Path | Notes |
 | --- | --- | --- |
-| `GET` | `/api/status` | mock vs live, token presence |
-| `GET`/`POST` | `/api/sandboxes` | list / create |
-| `DELETE` | `/api/sandboxes/:id` | kill |
-| `POST` | `/api/sandboxes/:id/run` | run `cmd` or `code` |
+| `GET` | `/api/session` | identity + CSRF cookie/token |
+| `GET` | `/api/status` | mock/live, caps, allowlists |
+| `GET`/`POST` | `/api/sandboxes` | list / create (owned) |
+| `GET`/`DELETE` | `/api/sandboxes/:id` | get / kill owned |
+| `POST` | `/api/sandboxes/:id/run` | code only; `?stream=1` for NDJSON |
+| `GET`/`PUT` | `/api/sandboxes/:id/files` | list/read / write |
+| `POST` | `/api/agent/tool` | structured agent actions |
 
-## Roadmap-shaped next steps
+Mutating routes require header `x-shore-csrf` matching the session cookie.
 
-- File browser (`sbx.files.*`)
-- Streaming stdout over SSE
-- SandboxPool fan-out for evals / RL rollouts
-- Agent tool endpoint that returns structured run results
+### Agent tool example
+
+```bash
+# after obtaining CSRF from /api/session (and auth headers on published host)
+curl -X POST http://localhost:4317/api/agent/tool \
+  -H 'content-type: application/json' \
+  -H "x-shore-csrf: $CSRF" \
+  -b "shore_csrf=$CSRF" \
+  -d '{"action":"create","image":"python:3.12","flavor":"cpu-basic"}'
+```
+
+## Scripts
+
+```bash
+npm run dev
+npm run build
+npm test
+npm run lint
+```
+
+## Docs
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — auth, ownership, bridge, streaming
+- Hugging Face Sandboxes guide: https://huggingface.co/docs/huggingface_hub/guides/sandbox
+
+## License
+
+MIT
