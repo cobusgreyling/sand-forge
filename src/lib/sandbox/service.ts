@@ -1,105 +1,223 @@
 import {
+  bridgeConnect,
   bridgeCreate,
   bridgeKill,
-  bridgeRun,
+  bridgeLs,
+  bridgeRead,
+  bridgeRunArgv,
+  bridgeRunArgvStream,
   bridgeStatus,
   bridgeWrite,
   resolveMode,
 } from "./bridge";
 import {
+  countOwned,
+  getOwned,
+  listOwned,
+  maxSandboxes,
+  removeSandbox,
+  saveSandbox,
+} from "./registry";
+import {
   createMockSandbox,
-  getMockSandbox,
+  hydrateMockFromRegistry,
   killMockSandbox,
-  listMockSandboxes,
+  listMockFiles,
+  readMockFile,
   runMockScript,
+  streamMockScript,
   writeMockFile,
 } from "./store";
-import type { RunResult, ShoreSandbox, ShoreStatus } from "./types";
+import type {
+  FileEntry,
+  RunResult,
+  ShoreSandbox,
+  ShoreStatus,
+} from "./types";
+import { ALLOWED_FLAVORS, ALLOWED_IMAGES } from "./types";
+export { SAMPLE_SNIPPETS } from "./snippets";
 
-const liveMemory = globalThis as typeof globalThis & {
-  __shoreLive?: Map<string, ShoreSandbox>;
-};
-
-function liveBoxes(): Map<string, ShoreSandbox> {
-  if (!liveMemory.__shoreLive) {
-    liveMemory.__shoreLive = new Map();
+function assertImageFlavor(image: string, flavor: string): void {
+  if (!(ALLOWED_IMAGES as readonly string[]).includes(image)) {
+    throw new Error(`Image not allowed: ${image}`);
   }
-  return liveMemory.__shoreLive;
+  if (!(ALLOWED_FLAVORS as readonly string[]).includes(flavor)) {
+    throw new Error(`Flavor not allowed: ${flavor}`);
+  }
 }
 
 export async function getStatus(): Promise<ShoreStatus> {
   return bridgeStatus();
 }
 
-export async function listSandboxes(): Promise<ShoreSandbox[]> {
-  const mocks = listMockSandboxes();
-  const lives = [...liveBoxes().values()];
-  return [...lives, ...mocks].sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt),
-  );
+export async function listSandboxes(ownerId: string): Promise<ShoreSandbox[]> {
+  const owned = listOwned(ownerId);
+  for (const box of owned) {
+    if (box.mode === "mock") hydrateMockFromRegistry(box);
+  }
+  return owned;
 }
 
-export async function createSandbox(input?: {
-  image?: string;
-  flavor?: string;
-  label?: string;
-}): Promise<ShoreSandbox> {
-  if (resolveMode() === "live") {
-    const box = await bridgeCreate(input ?? {});
-    liveBoxes().set(box.id, box);
-    return box;
+export async function createSandbox(
+  ownerId: string,
+  input?: {
+    image?: string;
+    flavor?: string;
+    label?: string;
+    idleTimeout?: number | string | null;
+  },
+): Promise<ShoreSandbox> {
+  if (countOwned(ownerId) >= maxSandboxes()) {
+    throw new Error(
+      `Sandbox limit reached (${maxSandboxes()}). Kill one before creating another.`,
+    );
   }
-  return createMockSandbox(input);
+
+  const image = input?.image ?? "python:3.12";
+  const flavor = input?.flavor ?? "cpu-basic";
+  assertImageFlavor(image, flavor);
+
+  let box: ShoreSandbox;
+  if (resolveMode() === "live") {
+    box = await bridgeCreate({
+      image,
+      flavor,
+      label: input?.label,
+      idleTimeout: input?.idleTimeout ?? 600,
+      ownerId,
+    });
+  } else {
+    box = createMockSandbox({
+      image,
+      flavor,
+      label: input?.label,
+      idleTimeout: input?.idleTimeout ?? 600,
+      ownerId,
+    });
+  }
+  saveSandbox(box);
+  return box;
+}
+
+export async function requireOwnedSandbox(
+  ownerId: string,
+  id: string,
+): Promise<ShoreSandbox> {
+  const box = getOwned(ownerId, id);
+  if (!box) throw new Error("Sandbox not found");
+  if (box.mode === "mock") hydrateMockFromRegistry(box);
+  if (box.mode === "live") {
+    try {
+      await bridgeConnect(id);
+    } catch {
+      // still return; run may fail if dead
+    }
+  }
+  return box;
 }
 
 export async function runCodeInSandbox(
+  ownerId: string,
   id: string,
   language: "python" | "bash",
   code: string,
   filename?: string,
 ): Promise<{ result: RunResult; path: string }> {
+  await requireOwnedSandbox(ownerId, id);
   const file =
     filename ?? (language === "bash" ? "run.sh" : "main.py");
+  if (!/^[A-Za-z0-9._-]+$/.test(file)) {
+    throw new Error("Invalid filename");
+  }
 
-  if (id.startsWith("mock-") || getMockSandbox(id)) {
-    writeMockFile(id, file, code);
+  if (id.startsWith("mock-")) {
     const result = await runMockScript(id, language, file, code);
     return { result, path: file };
   }
 
   const path = `/app/${file}`;
-  await bridgeRun(id, "mkdir -p /app");
+  await bridgeRunArgv(id, ["mkdir", "-p", "/app"]);
   await bridgeWrite(id, path, code);
-  const cmd =
-    language === "bash"
-      ? ["bash", path]
-      : ["python3", path];
-  // Prefer argv list on the bridge by wrapping as a safe joined command for now.
-  const result = await bridgeRun(id, `${cmd[0]} ${cmd[1]}`);
+  const argv =
+    language === "bash" ? ["bash", path] : ["python3", path];
+  const result = await bridgeRunArgv(id, argv);
   return { result, path };
 }
 
-export async function runShellInSandbox(
+export async function* streamCodeInSandbox(
+  ownerId: string,
   id: string,
-  cmd: string,
-): Promise<RunResult> {
-  if (id.startsWith("mock-") || getMockSandbox(id)) {
-    throw new Error(
-      "Arbitrary shell commands are disabled in mock mode. Run a python/bash snippet instead, or add HF_TOKEN for live Hugging Face Sandboxes.",
-    );
+  language: "python" | "bash",
+  code: string,
+  filename?: string,
+): AsyncGenerator<{ event: string; data?: string; result?: RunResult; path?: string }> {
+  await requireOwnedSandbox(ownerId, id);
+  const file =
+    filename ?? (language === "bash" ? "run.sh" : "main.py");
+  if (!/^[A-Za-z0-9._-]+$/.test(file)) {
+    throw new Error("Invalid filename");
   }
-  return bridgeRun(id, cmd);
-}
 
-export async function killSandbox(id: string): Promise<void> {
-  if (id.startsWith("mock-") || getMockSandbox(id)) {
-    if (!killMockSandbox(id)) {
-      throw new Error(`Sandbox not found: ${id}`);
+  if (id.startsWith("mock-")) {
+    for await (const ev of streamMockScript(id, language, file, code)) {
+      yield { ...ev, path: file };
     }
     return;
   }
-  await bridgeKill(id);
-  liveBoxes().delete(id);
+
+  const path = `/app/${file}`;
+  await bridgeRunArgv(id, ["mkdir", "-p", "/app"]);
+  await bridgeWrite(id, path, code);
+  const argv =
+    language === "bash" ? ["bash", path] : ["python3", path];
+  for await (const ev of bridgeRunArgvStream(id, argv)) {
+    yield { ...ev, path };
+  }
 }
 
-export { SAMPLE_SNIPPETS } from "./snippets";
+export async function listFiles(
+  ownerId: string,
+  id: string,
+  path = ".",
+): Promise<FileEntry[]> {
+  await requireOwnedSandbox(ownerId, id);
+  if (id.startsWith("mock-")) return listMockFiles(id, path);
+  return bridgeLs(id, path.startsWith("/") ? path : `/${path}`);
+}
+
+export async function readFile(
+  ownerId: string,
+  id: string,
+  path: string,
+): Promise<string> {
+  await requireOwnedSandbox(ownerId, id);
+  if (id.startsWith("mock-")) return readMockFile(id, path);
+  return bridgeRead(id, path.startsWith("/") ? path : `/${path}`);
+}
+
+export async function writeFile(
+  ownerId: string,
+  id: string,
+  path: string,
+  content: string,
+): Promise<void> {
+  await requireOwnedSandbox(ownerId, id);
+  if (content.length > 200_000) throw new Error("File too large (200KB max).");
+  if (id.startsWith("mock-")) {
+    writeMockFile(id, path, content);
+    return;
+  }
+  const full = path.startsWith("/") ? path : `/app/${path}`;
+  await bridgeWrite(id, full, content);
+}
+
+export async function killSandbox(ownerId: string, id: string): Promise<void> {
+  const box = getOwned(ownerId, id);
+  if (!box) throw new Error("Sandbox not found");
+  if (box.mode === "mock" || id.startsWith("mock-")) {
+    killMockSandbox(id);
+  } else {
+    await bridgeKill(id);
+  }
+  removeSandbox(ownerId, id);
+}

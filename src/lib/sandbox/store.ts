@@ -3,33 +3,29 @@ import {
   readdirSync,
   rmSync,
   writeFileSync,
+  readFileSync,
   existsSync,
+  statSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import type { RunResult, ShoreSandbox } from "./types";
+import type { FileEntry, RunResult, ShoreSandbox } from "./types";
 
-type MockBox = ShoreSandbox & {
-  root: string;
-};
+type MockBox = ShoreSandbox & { root: string };
 
 const globalStore = globalThis as typeof globalThis & {
-  __shoreSandboxes?: Map<string, MockBox>;
+  __shoreMocks?: Map<string, MockBox>;
 };
 
 function boxes(): Map<string, MockBox> {
-  if (!globalStore.__shoreSandboxes) {
-    globalStore.__shoreSandboxes = new Map();
-  }
-  return globalStore.__shoreSandboxes;
+  if (!globalStore.__shoreMocks) globalStore.__shoreMocks = new Map();
+  return globalStore.__shoreMocks;
 }
 
 function assertInsideRoot(root: string, relativePath: string): string {
   const cleaned = relativePath.replace(/^\/+/, "").replace(/\0/g, "");
-  if (!cleaned || cleaned.includes("..")) {
-    throw new Error("Invalid path");
-  }
+  if (!cleaned || cleaned.includes("..")) throw new Error("Invalid path");
   const target = resolve(root, cleaned);
   if (target !== root && !target.startsWith(root + sep)) {
     throw new Error("Path escapes sandbox root");
@@ -37,41 +33,39 @@ function assertInsideRoot(root: string, relativePath: string): string {
   return target;
 }
 
-export function listMockSandboxes(): ShoreSandbox[] {
-  return [...boxes().values()]
-    .map(({ root: _root, ...rest }) => rest)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-export function getMockSandbox(id: string): MockBox | undefined {
-  return boxes().get(id);
-}
-
-export function createMockSandbox(input?: {
-  image?: string;
-  flavor?: string;
+export function createMockSandbox(input: {
+  image: string;
+  flavor: string;
   label?: string;
+  idleTimeout?: number | string | null;
+  ownerId: string;
 }): ShoreSandbox {
   const id = `mock-${randomUUID().slice(0, 8)}`;
   const root = join(tmpdir(), "shore-mock", id);
   mkdirSync(root, { recursive: true });
   writeFileSync(
     join(root, "README.txt"),
-    "Shore mock sandbox — local demo runtime (not a Hugging Face Job).\n",
+    "Shore mock sandbox — simulated runtime (not a Hugging Face Job).\n",
   );
 
   const sandbox: MockBox = {
     id,
-    image: input?.image ?? "python:3.12",
-    flavor: input?.flavor ?? "cpu-basic",
+    image: input.image,
+    flavor: input.flavor,
     mode: "mock",
     createdAt: new Date().toISOString(),
-    label: input?.label,
+    label: input.label,
+    idleTimeout: input.idleTimeout ?? 600,
+    ownerId: input.ownerId,
     root,
   };
   boxes().set(id, sandbox);
-  const { root: _root, ...publicBox } = sandbox;
-  return publicBox;
+  const { root: _r, ...pub } = sandbox;
+  return pub;
+}
+
+export function getMockRoot(id: string): string | undefined {
+  return boxes().get(id)?.root;
 }
 
 export function writeMockFile(id: string, path: string, content: string): void {
@@ -83,6 +77,36 @@ export function writeMockFile(id: string, path: string, content: string): void {
   const target = assertInsideRoot(box.root, path);
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, content, "utf8");
+}
+
+export function readMockFile(id: string, path: string): string {
+  const box = boxes().get(id);
+  if (!box) throw new Error(`Sandbox not found: ${id}`);
+  const target = assertInsideRoot(box.root, path);
+  return readFileSync(target, "utf8");
+}
+
+export function listMockFiles(id: string, path = "."): FileEntry[] {
+  const box = boxes().get(id);
+  if (!box) throw new Error(`Sandbox not found: ${id}`);
+  const dir = path === "." || path === "/" ? box.root : assertInsideRoot(box.root, path);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .slice(0, 100)
+    .map((name) => {
+      const full = join(dir, name);
+      const st = statSync(full);
+      const rel =
+        path === "." || path === "/"
+          ? name
+          : `${path.replace(/\/$/, "")}/${name}`;
+      return {
+        name,
+        path: rel,
+        type: st.isDirectory() ? ("dir" as const) : ("file" as const),
+        size: st.isFile() ? st.size : undefined,
+      };
+    });
 }
 
 function simulateScript(
@@ -120,19 +144,33 @@ function simulateScript(
   };
 }
 
+export async function* streamMockScript(
+  id: string,
+  language: "python" | "bash",
+  filename: string,
+  code: string,
+): AsyncGenerator<{ event: string; data?: string; result?: RunResult }> {
+  writeMockFile(id, filename, code);
+  const result = simulateScript(language, code);
+  if (result.stdout) {
+    for (const line of result.stdout.split("\n")) {
+      if (line === "" && !result.stdout.endsWith("\n")) continue;
+      yield { event: "stdout", data: line + "\n" };
+    }
+  }
+  if (result.stderr) {
+    yield { event: "stderr", data: result.stderr };
+  }
+  yield { event: "done", result };
+}
+
 export async function runMockScript(
   id: string,
   language: "python" | "bash",
   filename: string,
   code: string,
 ): Promise<RunResult> {
-  const box = boxes().get(id);
-  if (!box) throw new Error(`Sandbox not found: ${id}`);
-  if (!existsSync(box.root)) {
-    mkdirSync(box.root, { recursive: true });
-  }
-  // Mock never executes visitor code on the host. Add HF_TOKEN for real sandboxes.
-  void filename;
+  writeMockFile(id, filename, code);
   return simulateScript(language, code);
 }
 
@@ -142,14 +180,16 @@ export function killMockSandbox(id: string): boolean {
   try {
     rmSync(box.root, { recursive: true, force: true });
   } catch {
-    // ignore cleanup errors
+    // ignore
   }
   boxes().delete(id);
   return true;
 }
 
-export function listMockFiles(id: string): string[] {
-  const box = boxes().get(id);
-  if (!box || !existsSync(box.root)) return [];
-  return readdirSync(box.root).slice(0, 40);
+export function hydrateMockFromRegistry(box: ShoreSandbox): void {
+  if (!box.id.startsWith("mock-")) return;
+  if (boxes().has(box.id)) return;
+  const root = join(tmpdir(), "shore-mock", box.id);
+  mkdirSync(root, { recursive: true });
+  boxes().set(box.id, { ...box, root });
 }
