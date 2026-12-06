@@ -9,7 +9,6 @@ import sys
 import traceback
 from typing import Any
 
-# Keep the HF token out of sandbox workloads unless the caller opts in.
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
 
@@ -19,6 +18,10 @@ def _ok(payload: dict[str, Any]) -> None:
 
 def _err(message: str, *, code: str = "error") -> None:
     print(json.dumps({"ok": False, "error": message, "code": code}), flush=True)
+
+
+def _event(event: str, **payload: Any) -> None:
+    print(json.dumps({"event": event, **payload}), flush=True)
 
 
 def _require_token() -> str:
@@ -79,6 +82,7 @@ def cmd_create(req: dict[str, Any]) -> None:
                 "image": image,
                 "flavor": flavor,
                 "mode": "live",
+                "idle_timeout": idle_timeout,
             }
         }
     )
@@ -90,27 +94,67 @@ def cmd_run(req: dict[str, Any]) -> None:
 
     token = _require_token()
     sandbox_id = req["id"]
-    command = req["cmd"]
     timeout = req.get("timeout", 60)
+    stream = bool(req.get("stream"))
+
+    # Prefer argv list (no shell). Fall back to string only when explicitly requested.
+    argv = req.get("argv")
+    cmd = req.get("cmd")
+    if argv is not None:
+        if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
+            raise ValueError("argv must be a list of strings")
+        run_cmd: Any = argv
+        shell = False
+    elif isinstance(cmd, str) and cmd.strip():
+        # Legacy path — kept for bridge internals; Shore public API does not expose shell cmd.
+        run_cmd = cmd
+        shell = True
+    else:
+        raise ValueError("Provide argv (preferred) or cmd")
 
     sbx = Sandbox.connect(sandbox_id, token=token)
+
+    stdout_buf: list[str] = []
+    stderr_buf: list[str] = []
+
+    def on_stdout(chunk: str) -> None:
+        stdout_buf.append(chunk)
+        if stream:
+            _event("stdout", data=chunk)
+
+    def on_stderr(chunk: str) -> None:
+        stderr_buf.append(chunk)
+        if stream:
+            _event("stderr", data=chunk)
+
     try:
-        result = sbx.run(command, timeout=timeout, check=False, shell=True)
-        _ok(
-            {
-                "exit_code": result.exit_code,
-                "stdout": result.stdout or "",
-                "stderr": result.stderr or "",
-            }
+        result = sbx.run(
+            run_cmd,
+            timeout=timeout,
+            check=False,
+            shell=shell,
+            on_stdout=on_stdout if stream else None,
+            on_stderr=on_stderr if stream else None,
         )
+        payload = {
+            "exit_code": result.exit_code,
+            "stdout": result.stdout or "".join(stdout_buf),
+            "stderr": result.stderr or "".join(stderr_buf),
+        }
+        if stream:
+            _event("done", **payload)
+        else:
+            _ok(payload)
     except SandboxCommandError as exc:
-        _ok(
-            {
-                "exit_code": getattr(exc, "exit_code", 1) or 1,
-                "stdout": getattr(exc, "stdout", "") or "",
-                "stderr": getattr(exc, "stderr", "") or str(exc),
-            }
-        )
+        payload = {
+            "exit_code": getattr(exc, "exit_code", 1) or 1,
+            "stdout": getattr(exc, "stdout", "") or "".join(stdout_buf),
+            "stderr": getattr(exc, "stderr", "") or str(exc),
+        }
+        if stream:
+            _event("done", **payload)
+        else:
+            _ok(payload)
 
 
 def cmd_write(req: dict[str, Any]) -> None:
@@ -124,6 +168,35 @@ def cmd_write(req: dict[str, Any]) -> None:
     _ok({"path": path, "bytes": len(content.encode("utf-8"))})
 
 
+def cmd_read(req: dict[str, Any]) -> None:
+    from huggingface_hub import Sandbox
+
+    token = _require_token()
+    sbx = Sandbox.connect(req["id"], token=token)
+    path = req["path"]
+    text = sbx.files.read_text(path)
+    _ok({"path": path, "content": text})
+
+
+def cmd_ls(req: dict[str, Any]) -> None:
+    from huggingface_hub import Sandbox
+
+    token = _require_token()
+    sbx = Sandbox.connect(req["id"], token=token)
+    path = req.get("path") or "/"
+    entries = []
+    for item in sbx.files.list(path):
+        entries.append(
+            {
+                "name": getattr(item, "name", str(item)),
+                "path": getattr(item, "path", getattr(item, "name", "")),
+                "type": getattr(item, "type", "file"),
+                "size": getattr(item, "size", None),
+            }
+        )
+    _ok({"path": path, "entries": entries})
+
+
 def cmd_kill(req: dict[str, Any]) -> None:
     from huggingface_hub import Sandbox
 
@@ -133,12 +206,23 @@ def cmd_kill(req: dict[str, Any]) -> None:
     _ok({"id": req["id"], "killed": True})
 
 
+def cmd_connect(req: dict[str, Any]) -> None:
+    from huggingface_hub import Sandbox
+
+    token = _require_token()
+    sbx = Sandbox.connect(req["id"], token=token)
+    _ok({"sandbox": {"id": sbx.id, "mode": "live"}})
+
+
 COMMANDS = {
     "status": cmd_status,
     "create": cmd_create,
     "run": cmd_run,
     "write": cmd_write,
+    "read": cmd_read,
+    "ls": cmd_ls,
     "kill": cmd_kill,
+    "connect": cmd_connect,
 }
 
 
