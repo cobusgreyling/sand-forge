@@ -1,61 +1,96 @@
-import { NextResponse } from "next/server";
-import { runCodeInSandbox, runShellInSandbox } from "@/lib/sandbox/service";
+import { withAuth, json, errorJson, ownerKey } from "@/lib/api";
+import {
+  runCodeInSandbox,
+  streamCodeInSandbox,
+} from "@/lib/sandbox/service";
 
 type Params = { params: Promise<{ id: string }> };
 
 export async function POST(request: Request, { params }: Params) {
+  const auth = await withAuth(request);
+  if (auth instanceof Response) return auth;
+
   try {
     const { id } = await params;
     const body = (await request.json()) as {
-      cmd?: string;
       code?: string;
       language?: "python" | "bash";
       filename?: string;
+      stream?: boolean;
     };
 
-    if (body.code != null) {
-      const language = body.language ?? "python";
-      if (language !== "python" && language !== "bash") {
-        return NextResponse.json(
-          { error: "language must be python or bash" },
-          { status: 400 },
-        );
-      }
-      if (body.code.length > 200_000) {
-        return NextResponse.json(
-          { error: "Code too large (200KB max)." },
-          { status: 400 },
-        );
-      }
+    if (body.code == null) {
+      return errorJson(
+        "Provide code to run. Arbitrary shell cmd is not available on the public API.",
+        400,
+      );
+    }
+
+    const language = body.language ?? "python";
+    if (language !== "python" && language !== "bash") {
+      return errorJson("language must be python or bash", 400);
+    }
+    if (body.code.length > 200_000) {
+      return errorJson("Code too large (200KB max).", 400);
+    }
+
+    const stream =
+      body.stream === true ||
+      new URL(request.url).searchParams.get("stream") === "1";
+
+    if (!stream) {
       const { result, path } = await runCodeInSandbox(
+        ownerKey(auth.user),
         id,
         language,
         body.code,
         body.filename,
       );
-      return NextResponse.json({ result, path });
+      return json({ result, path });
     }
 
-    if (!body.cmd?.trim()) {
-      return NextResponse.json(
-        { error: "Provide code (or cmd in live mode) to run." },
-        { status: 400 },
-      );
-    }
+    const encoder = new TextEncoder();
+    const owner = ownerKey(auth.user);
+    const readable = new ReadableStream({
+      async start(controller) {
+        try {
+          for await (const ev of streamCodeInSandbox(
+            owner,
+            id,
+            language,
+            body.code!,
+            body.filename,
+          )) {
+            controller.enqueue(
+              encoder.encode(`${JSON.stringify(ev)}\n`),
+            );
+          }
+        } catch (error) {
+          controller.enqueue(
+            encoder.encode(
+              `${JSON.stringify({
+                event: "error",
+                data:
+                  error instanceof Error ? error.message : "Stream failed",
+              })}\n`,
+            ),
+          );
+        } finally {
+          controller.close();
+        }
+      },
+    });
 
-    if (body.cmd.length > 8_000) {
-      return NextResponse.json(
-        { error: "Command too long." },
-        { status: 400 },
-      );
-    }
-
-    const result = await runShellInSandbox(id, body.cmd);
-    return NextResponse.json({ result });
+    return new Response(readable, {
+      headers: {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "private, no-store",
+      },
+    });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Run failed" },
-      { status: 500 },
+    return errorJson(
+      error instanceof Error ? error.message : "Run failed",
+      500,
     );
   }
 }
