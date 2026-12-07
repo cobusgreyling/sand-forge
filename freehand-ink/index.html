@@ -4,189 +4,121 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Freehand ink demo — write the mark without cloning</title>
-  <meta name="description" content="Live Freehand pen-stroke / ink rendering demo. No install, no clone — scrub and replay the logo stroke in the browser.">
+  <title>Freehand — agent harness showcase</title>
+  <meta name="description" content="Showcase for Freehand: a frontier-model agent harness with one bash tool, model-owned context, and a live meter. Includes an interactive ink demo of the Freehand mark.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Sora:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23D43DD0'/%3E%3C/svg%3E">
-  <style>
-    :root {
-      --bg: #f4f2ef;
-      --fg: #0b0b0c;
-      --muted: #5c5a57;
-      --card: #ffffffcc;
-      --accent: #d43dd0;
-      --line: #0b0b0c14;
-      --shadow: 0 18px 50px #0b0b0c14;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0b0b0c;
-        --fg: #f5f5f2;
-        --muted: #a8a59e;
-        --card: #161616cc;
-        --line: #f5f5f214;
-        --shadow: 0 18px 50px #0008;
-      }
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
-      color: var(--fg);
-      background:
-        radial-gradient(1200px 600px at 10% -10%, #ff8a2a33, transparent 55%),
-        radial-gradient(900px 500px at 90% 0%, #3a78ff33, transparent 50%),
-        radial-gradient(700px 400px at 50% 100%, #d43dd022, transparent 45%),
-        var(--bg);
-    }
-    main {
-      width: min(920px, calc(100% - 2rem));
-      margin: 0 auto;
-      padding: 2.5rem 0 4rem;
-    }
-    .hero {
-      display: grid;
-      gap: 1rem;
-      margin-bottom: 1.5rem;
-    }
-    h1 {
-      font-size: clamp(1.8rem, 4vw, 2.6rem);
-      letter-spacing: -0.03em;
-      margin: 0;
-      line-height: 1.1;
-    }
-    .lede { color: var(--muted); max-width: 42rem; margin: 0; }
-    .panel {
-      background: var(--card);
-      backdrop-filter: blur(10px);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      box-shadow: var(--shadow);
-      padding: 1.25rem;
-    }
-    .stage {
-      display: grid;
-      place-items: center;
-      min-height: 280px;
-      padding: 1rem;
-      border-radius: 14px;
-      background: linear-gradient(180deg, #ffffff08, transparent);
-    }
-    #mark-host svg { width: min(100%, 640px); height: auto; display: block; }
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem 1rem;
-      align-items: center;
-      margin-top: 1rem;
-    }
-    button {
-      appearance: none;
-      border: 0;
-      border-radius: 999px;
-      padding: 0.65rem 1.1rem;
-      font: inherit;
-      font-weight: 600;
-      cursor: pointer;
-      background: var(--accent);
-      color: white;
-    }
-    button.secondary {
-      background: transparent;
-      color: var(--fg);
-      border: 1px solid var(--line);
-    }
-    label.scrub {
-      flex: 1 1 220px;
-      display: grid;
-      gap: 0.35rem;
-      color: var(--muted);
-      font-size: 0.9rem;
-    }
-    input[type="range"] { width: 100%; }
-    .meta {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem 1.25rem;
-      margin-top: 1rem;
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-    .meta strong { color: var(--fg); font-weight: 600; }
-    .grid {
-      display: grid;
-      gap: 1rem;
-      margin-top: 1.25rem;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.86em;
-      background: #0b0b0c0d;
-      padding: 0.1em 0.35em;
-      border-radius: 6px;
-    }
-    @media (prefers-color-scheme: dark) {
-      code { background: #f5f5f214; }
-    }
-    a { color: inherit; }
-    footer { margin-top: 1.5rem; color: var(--muted); font-size: 0.9rem; }
-  </style>
+  <link rel="stylesheet" href="./showcase.css">
 </head>
 <body>
-  <main>
-    <header class="hero">
-      <h1>Freehand ink demo</h1>
-      <p class="lede">
-        Watch the Freehand mark write itself as one pen stroke — the same
-        <code>freehandPen</code> engine used by the splash and welcome animations.
-        No clone, no install: scrub the stroke or hit replay.
-      </p>
-    </header>
+  <div class="atmosphere" aria-hidden="true"></div>
 
-    <section class="panel" aria-label="Ink stage">
-      <div class="stage" id="mark-host" aria-live="polite"></div>
-      <div class="controls">
-        <button type="button" id="replay">Replay write</button>
-        <button type="button" class="secondary" id="reset">Reset</button>
-        <label class="scrub">Stroke progress
-          <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
-        </label>
+  <header class="top">
+    <a class="brand" href="#top">Freehand</a>
+    <nav>
+      <a href="#ink">Ink</a>
+      <a href="#idea">Idea</a>
+      <a href="#start">Start</a>
+      <a class="nav-cta" href="https://github.com/cobusgreyling/FreeHand">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero" aria-label="Freehand showcase">
+      <div class="hero-copy">
+        <p class="eyebrow">Cobus Greyling fork · MIT · upstream microsoft/FreeHand</p>
+        <h1>Freehand</h1>
+        <p class="lede">An agent harness that leaves the decisions to the model — one bash tool, a short runtime prompt, and a meter for context, cost, and time.</p>
+        <div class="cta">
+          <a class="btn primary" href="#start">Five-minute start</a>
+          <a class="btn ghost" href="#ink">Watch the ink</a>
+        </div>
       </div>
-      <div class="meta">
-        <span>Progress: <strong id="pct">0%</strong></span>
-        <span>Stroke length: <strong id="len">—</strong></span>
-        <span>API: <strong>freehandInk.animateLayered</strong></span>
+      <div class="hero-stage" id="hero-mark" aria-label="Freehand mark writing itself"></div>
+    </section>
+
+    <section class="strip" aria-label="Highlights">
+      <div><strong>~200-word</strong><span>runtime prompt</span></div>
+      <div><strong>1 tool</strong><span>bash only</span></div>
+      <div><strong>Model-owned</strong><span>context edits</span></div>
+      <div><strong>Live meter</strong><span>tokens · cost · time</span></div>
+    </section>
+
+    <section class="ink" id="ink">
+      <div class="section-head">
+        <h2>Ink, live</h2>
+        <p>The Freehand mark is one closed outline written as a pen stroke. Scrub it or replay — no clone required.</p>
+      </div>
+      <div class="ink-panel">
+        <div class="stage" id="mark-host" aria-live="polite"></div>
+        <div class="controls">
+          <button type="button" id="replay">Replay write</button>
+          <button type="button" class="secondary" id="reset">Reset</button>
+          <label class="scrub">Stroke
+            <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
+          </label>
+          <div class="meta">
+            <span><strong id="pct">0%</strong> written</span>
+            <span>length <strong id="len">—</strong></span>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section class="grid">
-      <article class="panel">
-        <h2 style="margin:0 0 .5rem;font-size:1.05rem;">What you are seeing</h2>
-        <p style="margin:0;color:var(--muted)">
-          A closed SVG outline is turned into an ordered stroke with a round nib.
-          Wrappers in <code>ink.js</code> call the raw <code>freehandPen</code> API for seek, animate, and layered fills.
-        </p>
-      </article>
-      <article class="panel">
-        <h2 style="margin:0 0 .5rem;font-size:1.05rem;">Try Freehand itself</h2>
-        <p style="margin:0;color:var(--muted)">
-          This page demos brand ink only. The agent harness is the CLI:
-          <code>curl -LsSf https://raw.githubusercontent.com/cobusgreyling/FreeHand/main/install.sh | sh</code>
-        </p>
-      </article>
+    <section class="idea" id="idea">
+      <div class="section-head">
+        <h2>The idea</h2>
+        <p>Give the model a shell, its own memory, and a meter — and let it decide everything else.</p>
+      </div>
+      <div class="compare">
+        <article>
+          <h3>Typical harness</h3>
+          <ul>
+            <li>Long system prompt with rules</li>
+            <li>Dozens of preset tools</li>
+            <li>Fixed timeouts</li>
+            <li>Auto-compaction thresholds</li>
+          </ul>
+        </article>
+        <article class="accented">
+          <h3>Freehand</h3>
+          <ul>
+            <li>Descriptive runtime prompt</li>
+            <li>One bash tool</li>
+            <li>Model-set timeouts</li>
+            <li>Model edits its transcript</li>
+          </ul>
+        </article>
+      </div>
+      <p class="note">Built for frontier models. With weaker models, first-party harnesses often win — see the paper.</p>
     </section>
 
-    <footer>
-      Fork demo for
-      <a href="https://github.com/cobusgreyling/FreeHand">cobusgreyling/FreeHand</a>
-      · upstream
-      <a href="https://github.com/microsoft/FreeHand">microsoft/FreeHand</a>
-      · MIT. Not affiliated with Microsoft.
-    </footer>
+    <section class="start" id="start">
+      <div class="section-head">
+        <h2>Start in five minutes</h2>
+        <p>Install from this fork, sign in, and open a trusted project folder.</p>
+      </div>
+      <pre class="terminal" tabindex="0"><code>curl -LsSf https://raw.githubusercontent.com/cobusgreyling/FreeHand/main/install.sh | sh
+freehand login
+freehand check
+cd your/project &amp;&amp; freehand</code></pre>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/cobusgreyling/FreeHand#five-minute-quickstart">Open README</a>
+        <a class="btn ghost" href="https://github.com/cobusgreyling/FreeHand/blob/main/docs/getting-started.md">Getting started</a>
+        <a class="btn ghost" href="https://arxiv.org/abs/2612.02442">Paper</a>
+      </div>
+    </section>
   </main>
+
+  <footer>
+    <p>Fork of <a href="https://github.com/microsoft/FreeHand">microsoft/FreeHand</a> · MIT · not affiliated with or endorsed by Microsoft.</p>
+    <p><a href="https://github.com/cobusgreyling/FreeHand">cobusgreyling/FreeHand</a></p>
+  </footer>
+
   <script src="./pen.js"></script>
   <script src="./ink.js"></script>
-  <script src="./app.js"></script>
+  <script src="./showcase.js"></script>
 </body>
 </html>

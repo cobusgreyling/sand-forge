@@ -1,31 +1,30 @@
-# Freehand ink demo
+# Freehand showcase
 
-A **no-clone** browser demo of Freehand’s pen-stroke / ink renderer (`pen.js`) and the convenience wrappers in `ink.js`.
+Public showcase page for [cobusgreyling/FreeHand](https://github.com/cobusgreyling/FreeHand): brand-first landing, live ink stroke demo, idea comparison, and five-minute install.
 
-## Open without installing
-
-Once GitHub Pages is enabled for this fork:
-
-**https://cobusgreyling.github.io/FreeHand/**
-
-Or locally:
+## Open locally
 
 ```bash
 cd demo
-python3 -m http.server 8765
-# open http://127.0.0.1:8765/
+python3 -m http.server 8765 --bind 127.0.0.1
+# http://127.0.0.1:8765/
 ```
 
 ## Files
 
 | File | Role |
 |---|---|
-| `index.html` | Demo UI |
-| `app.js` | Scrub / replay controls |
-| `pen.js` | Vendored copy of `src/freehand/web/pen.js` |
-| `ink.js` | Vendored copy of `src/freehand/web/ink.js` |
-| `mark.svg` | Vendored splash mark for the stroke |
+| `index.html` | Showcase page |
+| `showcase.css` | Layout and motion |
+| `showcase.js` | Hero + scrub/replay controls |
+| `pen.js` / `ink.js` | Vendored from `src/freehand/web/` |
+| `mark.svg` | Splash mark for the stroke |
 
-Keep `pen.js` / `ink.js` in sync with `src/freehand/web/` when those change (CI checks they match).
+Keep `pen.js` / `ink.js` in sync with `src/freehand/web/` (Fork CI checks they match).
 
-Published from cobusgreyling/FreeHand demo/ for live hosting.
+## Hosting
+
+- Cursor publish: mirrored under sand-forge `freehand-ink/`
+- GitHub Pages: workflow `.github/workflows/pages-demo.yml` (requires Pages enabled on the fork)
+
+Showcase page mirrored from cobusgreyling/FreeHand demo/.
