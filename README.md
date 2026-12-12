@@ -66,13 +66,33 @@ curl -X POST http://localhost:4317/api/agent/tool \
   -d '{"action":"create","image":"python:3.12","flavor":"cpu-basic"}'
 ```
 
+## Configuration
+
+All variables are optional; see [`.env.example`](./.env.example).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` | unset | Enables live Hugging Face Sandboxes (otherwise mock) |
+| `SHORE_MAX_SANDBOXES` | `3` | Per-user sandbox cap |
+| `SHORE_DATA_DIR` | `./.data` | Location of `sandboxes.json` |
+| `SHORE_CONNECT_TTL_MS` | `30000` | How long a live reconnect is trusted before re-checking |
+| `SHORE_PYTHON` / `SHORE_BRIDGE_PATH` | `python3` / `python/shore_bridge.py` | Bridge interpreter and script |
+
+## Errors
+
+Failures return `{ "error": string, "code": string }` with a meaningful status:
+`400 bad_request`, `404 not_found`, `409 limit_reached`, `413 payload_too_large`,
+`502 upstream` (Hugging Face / bridge failure), `500 internal`.
+
 ## Scripts
 
 ```bash
 npm run dev
 npm run build
 npm test
-npm run lint
+npm run lint        # fails on warnings
+npm run typecheck
+npm run check       # typecheck + lint + test, same as CI
 ```
 
 ## Docs

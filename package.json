@@ -6,8 +6,10 @@
     "dev": "next dev --port 4317",
     "build": "next build",
     "start": "next start --port 4317",
-    "lint": "eslint",
-    "test": "vitest run"
+    "lint": "eslint --max-warnings=0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

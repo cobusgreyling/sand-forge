@@ -1,5 +1,9 @@
 name: CI
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
@@ -17,8 +21,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
       - run: npm ci
       - run: pip install -r requirements.txt
-      - run: npx tsc --noEmit
+      - run: python -m py_compile python/shore_bridge.py
+      - run: npm run typecheck
+      - run: npm run lint
       - run: npm test
       - run: npm run build
