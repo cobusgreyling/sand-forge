@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { requireIdentity } from "../../cursor/identity";
 
 export type ShoreUser = {
@@ -45,7 +45,13 @@ export function readCookie(request: Request, name: string): string | null {
   const raw = request.headers.get("cookie") || "";
   for (const part of raw.split(";")) {
     const [k, ...rest] = part.trim().split("=");
-    if (k === name) return decodeURIComponent(rest.join("="));
+    if (k !== name) continue;
+    const value = rest.join("=");
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
   }
   return null;
 }
@@ -54,7 +60,7 @@ export function requireCsrf(request: Request): Response | null {
   if (request.method === "GET" || request.method === "HEAD") return null;
   const cookie = readCookie(request, CSRF_COOKIE);
   const header = request.headers.get(CSRF_HEADER);
-  if (!cookie || !header || cookie !== header) {
+  if (!cookie || !header || !safeEqual(cookie, header)) {
     return Response.json(
       { error: "CSRF validation failed", code: "csrf" },
       { status: 403 },
@@ -63,11 +69,11 @@ export function requireCsrf(request: Request): Response | null {
   return null;
 }
 
-/** Timing-safe-ish compare for CSRF / tokens. */
+/** Constant-time compare for CSRF / tokens (hashes first so lengths never leak). */
 export function safeEqual(a: string, b: string): boolean {
   const ha = createHash("sha256").update(a).digest();
   const hb = createHash("sha256").update(b).digest();
-  return ha.equals(hb);
+  return timingSafeEqual(ha, hb);
 }
 
 export { CSRF_COOKIE, CSRF_HEADER };
