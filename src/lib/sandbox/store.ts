@@ -49,7 +49,7 @@ export function createMockSandbox(input: {
     "Shore mock sandbox — simulated runtime (not a Hugging Face Job).\n",
   );
 
-  const sandbox: MockBox = {
+  const pub: ShoreSandbox = {
     id,
     image: input.image,
     flavor: input.flavor,
@@ -58,10 +58,8 @@ export function createMockSandbox(input: {
     label: input.label,
     idleTimeout: input.idleTimeout ?? 600,
     ownerId: input.ownerId,
-    root,
   };
-  boxes().set(id, sandbox);
-  const { root: _r, ...pub } = sandbox;
+  boxes().set(id, { ...pub, root });
   return pub;
 }
 

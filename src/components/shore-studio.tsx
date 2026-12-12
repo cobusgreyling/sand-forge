@@ -133,10 +133,25 @@ export function ShoreStudio() {
           setError(err instanceof Error ? err.message : "Failed to load");
         });
     });
+    // Boot once; `booted` guards against StrictMode double-invocation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (activeId) void refreshFiles(activeId, filePath);
+    if (!activeId) return;
+    const controller = new AbortController();
+    fetch(`/api/sandboxes/${activeId}/files?path=${encodeURIComponent(filePath)}`, {
+      credentials: "include",
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { entries?: FileEntry[] } | null) => {
+        if (data) setFiles(data.entries ?? []);
+      })
+      .catch(() => {
+        // aborted by a newer selection, or a transient network failure
+      });
+    return () => controller.abort();
   }, [activeId, filePath]);
 
   useEffect(() => {

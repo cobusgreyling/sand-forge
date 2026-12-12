@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { upstream } from "../errors";
+import { maxSandboxes } from "./registry";
 import type {
   FileEntry,
   RunResult,
@@ -10,7 +11,6 @@ import type {
 import {
   ALLOWED_FLAVORS,
   ALLOWED_IMAGES,
-  DEFAULT_MAX_SANDBOXES,
 } from "./types";
 
 type BridgeResponse = {
@@ -230,7 +230,7 @@ export async function* callBridgeStream(
 
 export async function bridgeStatus(): Promise<ShoreStatus> {
   const base = {
-    max_sandboxes: Number(process.env.SHORE_MAX_SANDBOXES || DEFAULT_MAX_SANDBOXES),
+    max_sandboxes: maxSandboxes(),
     images: [...ALLOWED_IMAGES],
     flavors: [...ALLOWED_FLAVORS],
   };
