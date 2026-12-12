@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { upstream } from "../errors";
 import type {
@@ -38,8 +38,15 @@ type BridgeResponse = {
   data?: string;
 };
 
+const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
+const MAX_STDERR_BYTES = 64 * 1024;
+
 function bridgePath(): string {
-  return join(process.cwd(), "python", "shore_bridge.py");
+  return process.env.SHORE_BRIDGE_PATH || join(process.cwd(), "python", "shore_bridge.py");
+}
+
+function pythonBin(): string {
+  return process.env.SHORE_PYTHON || "python3";
 }
 
 function hasLiveToken(): boolean {
@@ -50,45 +57,78 @@ export function resolveMode(): "mock" | "live" {
   return hasLiveToken() ? "live" : "mock";
 }
 
+function bridgeEnv(): NodeJS.ProcessEnv {
+  const home = process.env.HOME;
+  if (!home) return { ...process.env };
+  return {
+    ...process.env,
+    PATH: `${home}/.local/bin:${process.env.PATH ?? ""}`,
+  };
+}
+
+/** Collects text up to a byte budget, then drops the rest. */
+function boundedCollector(limit: number) {
+  let text = "";
+  let bytes = 0;
+  return {
+    push(chunk: Buffer) {
+      if (bytes >= limit) return;
+      const room = limit - bytes;
+      text += (chunk.length > room ? chunk.subarray(0, room) : chunk).toString("utf8");
+      bytes += Math.min(chunk.length, room);
+    },
+    get text() {
+      return text;
+    },
+  };
+}
+
+function spawnBridge(payload: Record<string, unknown>): ChildProcessWithoutNullStreams {
+  const child = spawn(pythonBin(), [bridgePath()], {
+    env: bridgeEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  // A bridge that exits before reading stdin raises EPIPE; the close handler reports the real cause.
+  child.stdin.on("error", () => {});
+  child.stdin.write(JSON.stringify(payload));
+  child.stdin.end();
+  return child;
+}
+
 export async function callBridge(
   payload: Record<string, unknown>,
   timeoutMs = 130_000,
 ): Promise<BridgeResponse> {
   return new Promise((resolve, reject) => {
-    const child = spawn("python3", [bridgePath()], {
-      env: {
-        ...process.env,
-        PATH: `${process.env.HOME}/.local/bin:${process.env.PATH ?? ""}`,
-      },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = spawnBridge(payload);
+    const stdout = boundedCollector(MAX_STDOUT_BYTES);
+    const stderr = boundedCollector(MAX_STDERR_BYTES);
+    let timedOut = false;
 
-    let stdout = "";
-    let stderr = "";
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill("SIGKILL");
-      reject(upstream(`Bridge timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
+    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
 
     child.on("error", (error) => {
       clearTimeout(timer);
-      reject(error);
+      reject(upstream(`Failed to start bridge: ${error.message}`));
     });
 
     child.on("close", () => {
       clearTimeout(timer);
-      const line = stdout.trim().split("\n").filter(Boolean).at(-1);
+      if (timedOut) {
+        reject(upstream(`Bridge timed out after ${timeoutMs}ms`));
+        return;
+      }
+      const line = stdout.text.trim().split("\n").filter(Boolean).at(-1);
       if (!line) {
         reject(
           upstream(
-            stderr.trim() || "Bridge returned no JSON response from Python.",
+            stderr.text.trim() || "Bridge returned no JSON response from Python.",
           ),
         );
         return;
@@ -96,108 +136,95 @@ export async function callBridge(
       try {
         resolve(JSON.parse(line) as BridgeResponse);
       } catch {
-        reject(upstream(`Bridge returned invalid JSON: ${line}`));
+        reject(upstream(`Bridge returned invalid JSON: ${line.slice(0, 200)}`));
       }
     });
-
-    child.stdin.write(JSON.stringify(payload));
-    child.stdin.end();
   });
 }
 
+/**
+ * Streams NDJSON events from the bridge. Ends after a `done` event or an
+ * `ok: false` reply, and throws if the process times out or exits without one.
+ * Abandoning the iterator early kills the child process.
+ */
 export async function* callBridgeStream(
   payload: Record<string, unknown>,
   timeoutMs = 130_000,
 ): AsyncGenerator<BridgeResponse> {
-  const child = spawn("python3", [bridgePath()], {
-    env: {
-      ...process.env,
-      PATH: `${process.env.HOME}/.local/bin:${process.env.PATH ?? ""}`,
-    },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-
-  let buffer = "";
-  let stderr = "";
-  let settled = false;
-
-  const timer = setTimeout(() => {
-    child.kill("SIGKILL");
-  }, timeoutMs);
+  const child = spawnBridge({ ...payload, stream: true });
+  const stderr = boundedCollector(MAX_STDERR_BYTES);
 
   const queue: BridgeResponse[] = [];
+  let buffer = "";
   let wake: (() => void) | null = null;
   let closed = false;
-  let failure: Error | null = null;
+  let timedOut = false;
+  let spawnError: Error | null = null;
 
   const notify = () => {
     wake?.();
     wake = null;
   };
 
+  const enqueue = (line: string) => {
+    if (!line.trim()) return;
+    try {
+      queue.push(JSON.parse(line) as BridgeResponse);
+    } catch {
+      console.warn("[shore] ignoring non-JSON bridge output:", line.slice(0, 200));
+    }
+  };
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, timeoutMs);
+
   child.stdout.on("data", (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
     const parts = buffer.split("\n");
-    buffer = parts.pop() || "";
-    for (const line of parts) {
-      if (!line.trim()) continue;
-      try {
-        queue.push(JSON.parse(line) as BridgeResponse);
-        notify();
-      } catch {
-        // ignore partial junk
-      }
-    }
+    buffer = parts.pop() ?? "";
+    parts.forEach(enqueue);
+    notify();
   });
-
-  child.stderr.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString("utf8");
-  });
-
+  child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
   child.on("error", (error) => {
-    failure = error;
+    spawnError = error;
     closed = true;
     notify();
   });
-
   child.on("close", () => {
-    clearTimeout(timer);
+    enqueue(buffer);
+    buffer = "";
     closed = true;
-    if (buffer.trim()) {
-      try {
-        queue.push(JSON.parse(buffer.trim()) as BridgeResponse);
-      } catch {
-        // ignore
-      }
-    }
-    if (!queue.length && !failure) {
-      failure = upstream(
-        stderr.trim() || "Bridge stream closed without events.",
-      );
-    }
     notify();
   });
 
-  child.stdin.write(JSON.stringify({ ...payload, stream: true }));
-  child.stdin.end();
-
-  while (!settled) {
-    while (queue.length) {
-      const item = queue.shift()!;
-      yield item;
-      if (item.event === "done" || item.ok === false) {
-        settled = true;
-        break;
+  try {
+    for (;;) {
+      while (queue.length) {
+        const item = queue.shift()!;
+        yield item;
+        if (item.event === "done" || item.ok === false) return;
       }
+      if (closed) {
+        if (spawnError) {
+          throw upstream(`Failed to start bridge: ${(spawnError as Error).message}`);
+        }
+        if (timedOut) throw upstream(`Bridge timed out after ${timeoutMs}ms`);
+        throw upstream(
+          stderr.text.trim() || "Bridge stream ended without a result.",
+        );
+      }
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
     }
-    if (settled) break;
-    if (closed) {
-      if (failure) throw failure;
-      break;
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
     }
-    await new Promise<void>((r) => {
-      wake = r;
-    });
   }
 }
 
