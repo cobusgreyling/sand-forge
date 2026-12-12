@@ -111,6 +111,20 @@ export async function createSandbox(
   return box;
 }
 
+/** How long a successful live reconnect is trusted before the next operation re-checks. */
+function connectTtlMs(): number {
+  const n = Number(process.env.SHORE_CONNECT_TTL_MS ?? 30_000);
+  return Number.isFinite(n) && n >= 0 ? n : 30_000;
+}
+
+const liveConnectedUntil = new Map<string, number>();
+const liveAppDirReady = new Set<string>();
+
+function forgetLiveSandbox(id: string): void {
+  liveConnectedUntil.delete(id);
+  liveAppDirReady.delete(id);
+}
+
 export async function requireOwnedSandbox(
   ownerId: string,
   id: string,
@@ -118,14 +132,54 @@ export async function requireOwnedSandbox(
   const box = getOwned(ownerId, id);
   if (!box) throw notFound("Sandbox not found");
   if (box.mode === "mock") hydrateMockFromRegistry(box);
-  if (box.mode === "live") {
+  if (box.mode === "live" && (liveConnectedUntil.get(id) ?? 0) <= Date.now()) {
     try {
       await bridgeConnect(id);
+      liveConnectedUntil.set(id, Date.now() + connectTtlMs());
     } catch {
-      // still return; run may fail if dead
+      forgetLiveSandbox(id);
+      // still return; the operation itself reports a dead sandbox
     }
   }
   return box;
+}
+
+type PreparedRun = { file: string; path: string; argv: string[] };
+
+function prepareRun(
+  language: string,
+  filename: string | undefined,
+): PreparedRun & { language: "python" | "bash" } {
+  assertLanguage(language);
+  const file = filename ?? (language === "bash" ? "run.sh" : "main.py");
+  if (!/^[A-Za-z0-9._-]+$/.test(file) || /^\.+$/.test(file)) {
+    throw badRequest("Invalid filename");
+  }
+  const path = `/app/${file}`;
+  return {
+    language,
+    file,
+    path,
+    argv: language === "bash" ? ["bash", path] : ["python3", path],
+  };
+}
+
+/** Writes the script into a live sandbox, creating /app only once per sandbox. */
+async function stageLiveScript(
+  id: string,
+  path: string,
+  code: string,
+): Promise<void> {
+  if (!liveAppDirReady.has(id)) {
+    await bridgeRunArgv(id, ["mkdir", "-p", "/app"]);
+    liveAppDirReady.add(id);
+  }
+  try {
+    await bridgeWrite(id, path, code);
+  } catch (error) {
+    liveAppDirReady.delete(id);
+    throw error;
+  }
 }
 
 export async function runCodeInSandbox(
@@ -135,26 +189,17 @@ export async function runCodeInSandbox(
   code: string,
   filename?: string,
 ): Promise<{ result: RunResult; path: string }> {
-  assertLanguage(language);
-  await requireOwnedSandbox(ownerId, id);
-  const file =
-    filename ?? (language === "bash" ? "run.sh" : "main.py");
-  if (!/^[A-Za-z0-9._-]+$/.test(file)) {
-    throw badRequest("Invalid filename");
+  const run = prepareRun(language, filename);
+  const box = await requireOwnedSandbox(ownerId, id);
+
+  if (box.mode === "mock") {
+    const result = await runMockScript(id, run.language, run.file, code);
+    return { result, path: run.file };
   }
 
-  if (id.startsWith("mock-")) {
-    const result = await runMockScript(id, language, file, code);
-    return { result, path: file };
-  }
-
-  const path = `/app/${file}`;
-  await bridgeRunArgv(id, ["mkdir", "-p", "/app"]);
-  await bridgeWrite(id, path, code);
-  const argv =
-    language === "bash" ? ["bash", path] : ["python3", path];
-  const result = await bridgeRunArgv(id, argv);
-  return { result, path };
+  await stageLiveScript(id, run.path, code);
+  const result = await bridgeRunArgv(id, run.argv);
+  return { result, path: run.path };
 }
 
 export async function* streamCodeInSandbox(
@@ -164,28 +209,19 @@ export async function* streamCodeInSandbox(
   code: string,
   filename?: string,
 ): AsyncGenerator<{ event: string; data?: string; result?: RunResult; path?: string }> {
-  assertLanguage(language);
-  await requireOwnedSandbox(ownerId, id);
-  const file =
-    filename ?? (language === "bash" ? "run.sh" : "main.py");
-  if (!/^[A-Za-z0-9._-]+$/.test(file)) {
-    throw badRequest("Invalid filename");
-  }
+  const run = prepareRun(language, filename);
+  const box = await requireOwnedSandbox(ownerId, id);
 
-  if (id.startsWith("mock-")) {
-    for await (const ev of streamMockScript(id, language, file, code)) {
-      yield { ...ev, path: file };
+  if (box.mode === "mock") {
+    for await (const ev of streamMockScript(id, run.language, run.file, code)) {
+      yield { ...ev, path: run.file };
     }
     return;
   }
 
-  const path = `/app/${file}`;
-  await bridgeRunArgv(id, ["mkdir", "-p", "/app"]);
-  await bridgeWrite(id, path, code);
-  const argv =
-    language === "bash" ? ["bash", path] : ["python3", path];
-  for await (const ev of bridgeRunArgvStream(id, argv)) {
-    yield { ...ev, path };
+  await stageLiveScript(id, run.path, code);
+  for await (const ev of bridgeRunArgvStream(id, run.argv)) {
+    yield { ...ev, path: run.path };
   }
 }
 
@@ -233,5 +269,6 @@ export async function killSandbox(ownerId: string, id: string): Promise<void> {
   } else {
     await bridgeKill(id);
   }
+  forgetLiveSandbox(id);
   removeSandbox(ownerId, id);
 }
