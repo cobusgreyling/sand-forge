@@ -1,4 +1,4 @@
-import { withAuth, json, errorJson, ownerKey } from "@/lib/api";
+import { withAuth, json, errorJson, routeError, readJson, ownerKey } from "@/lib/api";
 import {
   createSandbox,
   killSandbox,
@@ -23,7 +23,7 @@ export async function POST(request: Request) {
   const owner = ownerKey(auth.user);
 
   try {
-    const body = (await request.json()) as {
+    const body = await readJson<{
       action?: string;
       id?: string;
       image?: string;
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
       code?: string;
       language?: "python" | "bash";
       filename?: string;
-    };
+    }>(request);
 
     const action = body.action;
     if (!action) return errorJson("action required", 400);
@@ -95,9 +95,6 @@ export async function POST(request: Request) {
         return errorJson(`Unknown action: ${action}`, 400);
     }
   } catch (error) {
-    return errorJson(
-      error instanceof Error ? error.message : "Agent tool failed",
-      400,
-    );
+    return routeError(error);
   }
 }

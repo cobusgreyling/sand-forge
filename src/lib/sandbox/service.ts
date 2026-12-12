@@ -1,4 +1,10 @@
 import {
+  badRequest,
+  limitReached,
+  notFound,
+  payloadTooLarge,
+} from "../errors";
+import {
   bridgeConnect,
   bridgeCreate,
   bridgeKill,
@@ -39,10 +45,16 @@ export { SAMPLE_SNIPPETS } from "./snippets";
 
 function assertImageFlavor(image: string, flavor: string): void {
   if (!(ALLOWED_IMAGES as readonly string[]).includes(image)) {
-    throw new Error(`Image not allowed: ${image}`);
+    throw badRequest(`Image not allowed: ${image}`);
   }
   if (!(ALLOWED_FLAVORS as readonly string[]).includes(flavor)) {
-    throw new Error(`Flavor not allowed: ${flavor}`);
+    throw badRequest(`Flavor not allowed: ${flavor}`);
+  }
+}
+
+function assertLanguage(language: string): asserts language is "python" | "bash" {
+  if (language !== "python" && language !== "bash") {
+    throw badRequest("language must be python or bash");
   }
 }
 
@@ -68,7 +80,7 @@ export async function createSandbox(
   },
 ): Promise<ShoreSandbox> {
   if (countOwned(ownerId) >= maxSandboxes()) {
-    throw new Error(
+    throw limitReached(
       `Sandbox limit reached (${maxSandboxes()}). Kill one before creating another.`,
     );
   }
@@ -104,7 +116,7 @@ export async function requireOwnedSandbox(
   id: string,
 ): Promise<ShoreSandbox> {
   const box = getOwned(ownerId, id);
-  if (!box) throw new Error("Sandbox not found");
+  if (!box) throw notFound("Sandbox not found");
   if (box.mode === "mock") hydrateMockFromRegistry(box);
   if (box.mode === "live") {
     try {
@@ -123,11 +135,12 @@ export async function runCodeInSandbox(
   code: string,
   filename?: string,
 ): Promise<{ result: RunResult; path: string }> {
+  assertLanguage(language);
   await requireOwnedSandbox(ownerId, id);
   const file =
     filename ?? (language === "bash" ? "run.sh" : "main.py");
   if (!/^[A-Za-z0-9._-]+$/.test(file)) {
-    throw new Error("Invalid filename");
+    throw badRequest("Invalid filename");
   }
 
   if (id.startsWith("mock-")) {
@@ -151,11 +164,12 @@ export async function* streamCodeInSandbox(
   code: string,
   filename?: string,
 ): AsyncGenerator<{ event: string; data?: string; result?: RunResult; path?: string }> {
+  assertLanguage(language);
   await requireOwnedSandbox(ownerId, id);
   const file =
     filename ?? (language === "bash" ? "run.sh" : "main.py");
   if (!/^[A-Za-z0-9._-]+$/.test(file)) {
-    throw new Error("Invalid filename");
+    throw badRequest("Invalid filename");
   }
 
   if (id.startsWith("mock-")) {
@@ -202,7 +216,7 @@ export async function writeFile(
   content: string,
 ): Promise<void> {
   await requireOwnedSandbox(ownerId, id);
-  if (content.length > 200_000) throw new Error("File too large (200KB max).");
+  if (content.length > 200_000) throw payloadTooLarge("File too large (200KB max).");
   if (id.startsWith("mock-")) {
     writeMockFile(id, path, content);
     return;
@@ -213,7 +227,7 @@ export async function writeFile(
 
 export async function killSandbox(ownerId: string, id: string): Promise<void> {
   const box = getOwned(ownerId, id);
-  if (!box) throw new Error("Sandbox not found");
+  if (!box) throw notFound("Sandbox not found");
   if (box.mode === "mock" || id.startsWith("mock-")) {
     killMockSandbox(id);
   } else {

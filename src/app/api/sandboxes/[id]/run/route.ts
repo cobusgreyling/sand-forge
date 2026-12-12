@@ -1,4 +1,5 @@
-import { withAuth, json, errorJson, ownerKey } from "@/lib/api";
+import { withAuth, json, errorJson, routeError, readJson, ownerKey } from "@/lib/api";
+import { ShoreError } from "@/lib/errors";
 import {
   runCodeInSandbox,
   streamCodeInSandbox,
@@ -12,26 +13,27 @@ export async function POST(request: Request, { params }: Params) {
 
   try {
     const { id } = await params;
-    const body = (await request.json()) as {
-      code?: string;
-      language?: "python" | "bash";
-      filename?: string;
-      stream?: boolean;
-    };
+    const body = await readJson<{
+      code: string;
+      language: "python" | "bash";
+      filename: string;
+      stream: boolean;
+    }>(request);
 
-    if (body.code == null) {
+    if (typeof body.code !== "string") {
       return errorJson(
         "Provide code to run. Arbitrary shell cmd is not available on the public API.",
         400,
+        "bad_request",
       );
     }
 
     const language = body.language ?? "python";
     if (language !== "python" && language !== "bash") {
-      return errorJson("language must be python or bash", 400);
+      return errorJson("language must be python or bash", 400, "bad_request");
     }
     if (body.code.length > 200_000) {
-      return errorJson("Code too large (200KB max).", 400);
+      return errorJson("Code too large (200KB max).", 413, "payload_too_large");
     }
 
     const stream =
@@ -66,13 +68,14 @@ export async function POST(request: Request, { params }: Params) {
             );
           }
         } catch (error) {
+          const message =
+            error instanceof ShoreError ? error.message : "Stream failed";
+          if (!(error instanceof ShoreError)) {
+            console.error("[shore] stream error:", error);
+          }
           controller.enqueue(
             encoder.encode(
-              `${JSON.stringify({
-                event: "error",
-                data:
-                  error instanceof Error ? error.message : "Stream failed",
-              })}\n`,
+              `${JSON.stringify({ event: "error", data: message })}\n`,
             ),
           );
         } finally {
@@ -88,9 +91,6 @@ export async function POST(request: Request, { params }: Params) {
       },
     });
   } catch (error) {
-    return errorJson(
-      error instanceof Error ? error.message : "Run failed",
-      500,
-    );
+    return routeError(error);
   }
 }

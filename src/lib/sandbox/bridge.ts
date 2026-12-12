@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
+import { upstream } from "../errors";
 import type {
   FileEntry,
   RunResult,
@@ -66,7 +67,7 @@ export async function callBridge(
     let stderr = "";
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      reject(new Error(`Bridge timed out after ${timeoutMs}ms`));
+      reject(upstream(`Bridge timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => {
@@ -86,7 +87,7 @@ export async function callBridge(
       const line = stdout.trim().split("\n").filter(Boolean).at(-1);
       if (!line) {
         reject(
-          new Error(
+          upstream(
             stderr.trim() || "Bridge returned no JSON response from Python.",
           ),
         );
@@ -95,7 +96,7 @@ export async function callBridge(
       try {
         resolve(JSON.parse(line) as BridgeResponse);
       } catch {
-        reject(new Error(`Bridge returned invalid JSON: ${line}`));
+        reject(upstream(`Bridge returned invalid JSON: ${line}`));
       }
     });
 
@@ -170,7 +171,7 @@ export async function* callBridgeStream(
       }
     }
     if (!queue.length && !failure) {
-      failure = new Error(
+      failure = upstream(
         stderr.trim() || "Bridge stream closed without events.",
       );
     }
@@ -258,7 +259,7 @@ export async function bridgeCreate(input: {
   });
 
   if (!res.ok || !res.sandbox) {
-    throw new Error(res.error || "Failed to create live sandbox.");
+    throw upstream(res.error || "Failed to create live sandbox.");
   }
 
   return {
@@ -275,7 +276,7 @@ export async function bridgeCreate(input: {
 
 export async function bridgeConnect(id: string): Promise<void> {
   const res = await callBridge({ op: "connect", id }, 60_000);
-  if (!res.ok) throw new Error(res.error || "Failed to reconnect sandbox.");
+  if (!res.ok) throw upstream(res.error || "Failed to reconnect sandbox.");
 }
 
 export async function bridgeRunArgv(
@@ -287,7 +288,7 @@ export async function bridgeRunArgv(
     { op: "run", id, argv, timeout },
     (timeout + 30) * 1000,
   );
-  if (res.ok === false) throw new Error(res.error || "Failed to run command.");
+  if (res.ok === false) throw upstream(res.error || "Failed to run command.");
   return {
     exit_code: res.exit_code ?? 1,
     stdout: res.stdout ?? "",
@@ -305,7 +306,7 @@ export async function* bridgeRunArgvStream(
     (timeout + 30) * 1000,
   )) {
     if (msg.ok === false) {
-      throw new Error(msg.error || "Stream failed");
+      throw upstream(msg.error || "Stream failed");
     }
     if (msg.event === "stdout" || msg.event === "stderr") {
       yield { event: msg.event, data: msg.data || "" };
@@ -328,12 +329,12 @@ export async function bridgeWrite(
   content: string,
 ): Promise<void> {
   const res = await callBridge({ op: "write", id, path, content });
-  if (!res.ok) throw new Error(res.error || "Failed to write file.");
+  if (!res.ok) throw upstream(res.error || "Failed to write file.");
 }
 
 export async function bridgeRead(id: string, path: string): Promise<string> {
   const res = await callBridge({ op: "read", id, path });
-  if (!res.ok) throw new Error(res.error || "Failed to read file.");
+  if (!res.ok) throw upstream(res.error || "Failed to read file.");
   return res.content ?? "";
 }
 
@@ -342,11 +343,11 @@ export async function bridgeLs(
   path = "/",
 ): Promise<FileEntry[]> {
   const res = await callBridge({ op: "ls", id, path });
-  if (!res.ok) throw new Error(res.error || "Failed to list files.");
+  if (!res.ok) throw upstream(res.error || "Failed to list files.");
   return res.entries ?? [];
 }
 
 export async function bridgeKill(id: string): Promise<void> {
   const res = await callBridge({ op: "kill", id }, 60_000);
-  if (!res.ok) throw new Error(res.error || "Failed to kill sandbox.");
+  if (!res.ok) throw upstream(res.error || "Failed to kill sandbox.");
 }
