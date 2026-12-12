@@ -1,3 +1,4 @@
+import { badRequest, ShoreError } from "@/lib/errors";
 import {
   mintCsrfToken,
   ownerKey,
@@ -34,3 +35,30 @@ export function errorJson(message: string, status = 500, code?: string) {
 }
 
 export { mintCsrfToken, ownerKey };
+
+/** Maps any thrown value to a JSON response; unexpected errors are logged, not leaked. */
+export function routeError(error: unknown): Response {
+  if (error instanceof ShoreError) {
+    return errorJson(error.message, error.status, error.code);
+  }
+  console.error("[shore] unexpected error:", error);
+  return errorJson("Internal server error", 500, "internal");
+}
+
+/** Parses a JSON object body, rejecting malformed or non-object payloads with 400. */
+export async function readJson<T extends object>(
+  request: Request,
+  opts: { optional?: boolean } = {},
+): Promise<Partial<T>> {
+  let parsed: unknown;
+  try {
+    parsed = await request.json();
+  } catch {
+    if (opts.optional) return {};
+    throw badRequest("Request body must be valid JSON");
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw badRequest("Request body must be a JSON object");
+  }
+  return parsed as Partial<T>;
+}

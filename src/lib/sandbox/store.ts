@@ -10,6 +10,7 @@ import {
 import { dirname, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { badRequest, notFound, payloadTooLarge } from "../errors";
 import type { FileEntry, RunResult, ShoreSandbox } from "./types";
 
 type MockBox = ShoreSandbox & { root: string };
@@ -25,10 +26,10 @@ function boxes(): Map<string, MockBox> {
 
 function assertInsideRoot(root: string, relativePath: string): string {
   const cleaned = relativePath.replace(/^\/+/, "").replace(/\0/g, "");
-  if (!cleaned || cleaned.includes("..")) throw new Error("Invalid path");
+  if (!cleaned || cleaned.includes("..")) throw badRequest("Invalid path");
   const target = resolve(root, cleaned);
   if (target !== root && !target.startsWith(root + sep)) {
-    throw new Error("Path escapes sandbox root");
+    throw badRequest("Path escapes sandbox root");
   }
   return target;
 }
@@ -70,9 +71,9 @@ export function getMockRoot(id: string): string | undefined {
 
 export function writeMockFile(id: string, path: string, content: string): void {
   const box = boxes().get(id);
-  if (!box) throw new Error(`Sandbox not found: ${id}`);
+  if (!box) throw notFound(`Sandbox not found: ${id}`);
   if (content.length > 200_000) {
-    throw new Error("File too large for mock sandbox (200KB max).");
+    throw payloadTooLarge("File too large for mock sandbox (200KB max).");
   }
   const target = assertInsideRoot(box.root, path);
   mkdirSync(dirname(target), { recursive: true });
@@ -81,14 +82,21 @@ export function writeMockFile(id: string, path: string, content: string): void {
 
 export function readMockFile(id: string, path: string): string {
   const box = boxes().get(id);
-  if (!box) throw new Error(`Sandbox not found: ${id}`);
+  if (!box) throw notFound(`Sandbox not found: ${id}`);
   const target = assertInsideRoot(box.root, path);
-  return readFileSync(target, "utf8");
+  try {
+    return readFileSync(target, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw notFound(`File not found: ${path}`);
+    }
+    throw error;
+  }
 }
 
 export function listMockFiles(id: string, path = "."): FileEntry[] {
   const box = boxes().get(id);
-  if (!box) throw new Error(`Sandbox not found: ${id}`);
+  if (!box) throw notFound(`Sandbox not found: ${id}`);
   const dir = path === "." || path === "/" ? box.root : assertInsideRoot(box.root, path);
   if (!existsSync(dir)) return [];
   return readdirSync(dir)

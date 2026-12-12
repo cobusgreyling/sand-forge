@@ -1,4 +1,4 @@
-import { withAuth, json, errorJson, ownerKey } from "@/lib/api";
+import { withAuth, json, routeError, readJson, ownerKey } from "@/lib/api";
 import { createSandbox, listSandboxes } from "@/lib/sandbox/service";
 
 export async function GET(request: Request) {
@@ -8,10 +8,7 @@ export async function GET(request: Request) {
     const sandboxes = await listSandboxes(ownerKey(auth.user));
     return json({ sandboxes });
   } catch (error) {
-    return errorJson(
-      error instanceof Error ? error.message : "List failed",
-      500,
-    );
+    return routeError(error);
   }
 }
 
@@ -19,18 +16,15 @@ export async function POST(request: Request) {
   const auth = await withAuth(request);
   if (auth instanceof Response) return auth;
   try {
-    const body = (await request.json().catch(() => ({}))) as {
-      image?: string;
-      flavor?: string;
-      label?: string;
-      idleTimeout?: number | string | null;
-    };
+    const body = await readJson<{
+      image: string;
+      flavor: string;
+      label: string;
+      idleTimeout: number | string | null;
+    }>(request, { optional: true });
     const sandbox = await createSandbox(ownerKey(auth.user), body);
     return json({ sandbox }, { status: 201 });
   } catch (error) {
-    return errorJson(
-      error instanceof Error ? error.message : "Create failed",
-      400,
-    );
+    return routeError(error);
   }
 }

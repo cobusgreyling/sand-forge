@@ -1,4 +1,4 @@
-import { withAuth, json, errorJson, ownerKey } from "@/lib/api";
+import { withAuth, json, errorJson, routeError, readJson, ownerKey } from "@/lib/api";
 import { listFiles, readFile, writeFile } from "@/lib/sandbox/service";
 
 type Params = { params: Promise<{ id: string }> };
@@ -18,10 +18,7 @@ export async function GET(request: Request, { params }: Params) {
     const entries = await listFiles(ownerKey(auth.user), id, path);
     return json({ path, entries });
   } catch (error) {
-    return errorJson(
-      error instanceof Error ? error.message : "Files failed",
-      404,
-    );
+    return routeError(error);
   }
 }
 
@@ -30,16 +27,13 @@ export async function PUT(request: Request, { params }: Params) {
   if (auth instanceof Response) return auth;
   try {
     const { id } = await params;
-    const body = (await request.json()) as { path?: string; content?: string };
-    if (!body.path || body.content == null) {
-      return errorJson("path and content required", 400);
+    const body = await readJson<{ path: string; content: string }>(request);
+    if (!body.path || typeof body.content !== "string") {
+      return errorJson("path and content required", 400, "bad_request");
     }
     await writeFile(ownerKey(auth.user), id, body.path, body.content);
     return json({ ok: true, path: body.path });
   } catch (error) {
-    return errorJson(
-      error instanceof Error ? error.message : "Write failed",
-      400,
-    );
+    return routeError(error);
   }
 }
