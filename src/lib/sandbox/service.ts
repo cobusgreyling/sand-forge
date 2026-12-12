@@ -1,6 +1,5 @@
 import {
   badRequest,
-  limitReached,
   notFound,
   payloadTooLarge,
 } from "../errors";
@@ -17,11 +16,10 @@ import {
   resolveMode,
 } from "./bridge";
 import {
-  countOwned,
   getOwned,
   listOwned,
-  maxSandboxes,
   removeSandbox,
+  reserveSlot,
   saveSandbox,
 } from "./registry";
 import {
@@ -79,36 +77,35 @@ export async function createSandbox(
     idleTimeout?: number | string | null;
   },
 ): Promise<ShoreSandbox> {
-  if (countOwned(ownerId) >= maxSandboxes()) {
-    throw limitReached(
-      `Sandbox limit reached (${maxSandboxes()}). Kill one before creating another.`,
-    );
-  }
-
   const image = input?.image ?? "python:3.12";
   const flavor = input?.flavor ?? "cpu-basic";
   assertImageFlavor(image, flavor);
 
-  let box: ShoreSandbox;
-  if (resolveMode() === "live") {
-    box = await bridgeCreate({
+  const release = reserveSlot(ownerId);
+  try {
+    const spec = {
       image,
       flavor,
       label: input?.label,
       idleTimeout: input?.idleTimeout ?? 600,
       ownerId,
-    });
-  } else {
-    box = createMockSandbox({
-      image,
-      flavor,
-      label: input?.label,
-      idleTimeout: input?.idleTimeout ?? 600,
-      ownerId,
-    });
+    };
+    const box =
+      resolveMode() === "live"
+        ? await bridgeCreate(spec)
+        : createMockSandbox(spec);
+    try {
+      saveSandbox(box);
+    } catch (error) {
+      // Don't leave a billable sandbox that no registry entry points at.
+      if (box.mode === "live") await bridgeKill(box.id).catch(() => {});
+      else killMockSandbox(box.id);
+      throw error;
+    }
+    return box;
+  } finally {
+    release();
   }
-  saveSandbox(box);
-  return box;
 }
 
 /** How long a successful live reconnect is trusted before the next operation re-checks. */

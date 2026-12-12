@@ -1,5 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
+import { limitReached } from "../errors";
 import type { ShoreSandbox } from "./types";
 import { DEFAULT_MAX_SANDBOXES } from "./types";
 
@@ -13,7 +20,32 @@ const globalReg = globalThis as typeof globalThis & {
 };
 
 function dataPath(): string {
-  return join(process.cwd(), ".data", "sandboxes.json");
+  const dir = process.env.SHORE_DATA_DIR || join(process.cwd(), ".data");
+  return join(dir, "sandboxes.json");
+}
+
+/** Drops in-memory state so the next access reloads from disk (used by tests). */
+export function resetRegistryCache(): void {
+  globalReg.__shoreRegistry = undefined;
+  globalReg.__shoreRegistryLoaded = false;
+  pendingCreates.clear();
+}
+
+/**
+ * Keeps an unreadable registry for inspection instead of silently starting
+ * empty and overwriting it on the next save.
+ */
+function quarantineCorruptFile(error: unknown): void {
+  const path = dataPath();
+  const backup = `${path}.corrupt-${Date.now()}`;
+  console.error(
+    `[shore] could not read ${path} (${error instanceof Error ? error.message : error}); moving it to ${backup} and starting empty`,
+  );
+  try {
+    renameSync(path, backup);
+  } catch {
+    // nothing more we can do; the next save replaces the file
+  }
 }
 
 function ensureLoaded(): Map<string, ShoreSandbox> {
@@ -33,8 +65,8 @@ function ensureLoaded(): Map<string, ShoreSandbox> {
           }
         }
       }
-    } catch {
-      // start empty on corrupt file
+    } catch (error) {
+      quarantineCorruptFile(error);
     }
   }
   return globalReg.__shoreRegistry;
@@ -48,7 +80,9 @@ function persist(map: Map<string, ShoreSandbox>): void {
       b.createdAt.localeCompare(a.createdAt),
     ),
   };
-  writeFileSync(path, JSON.stringify(payload, null, 2), "utf8");
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
+  renameSync(tmp, path);
 }
 
 export function maxSandboxes(): number {
@@ -88,5 +122,34 @@ export function removeSandbox(ownerId: string, id: string): boolean {
 }
 
 export function countOwned(ownerId: string): number {
-  return listOwned(ownerId).length;
+  let count = 0;
+  for (const box of ensureLoaded().values()) {
+    if (box.ownerId === ownerId) count++;
+  }
+  return count;
+}
+
+const pendingCreates = new Map<string, number>();
+
+/**
+ * Claims one of the owner's sandbox slots before the (slow) create call, so
+ * concurrent requests cannot all pass the cap check. Call the returned
+ * function once the sandbox is saved or creation failed.
+ */
+export function reserveSlot(ownerId: string): () => void {
+  const pending = pendingCreates.get(ownerId) ?? 0;
+  if (countOwned(ownerId) + pending >= maxSandboxes()) {
+    throw limitReached(
+      `Sandbox limit reached (${maxSandboxes()}). Kill one before creating another.`,
+    );
+  }
+  pendingCreates.set(ownerId, pending + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (pendingCreates.get(ownerId) ?? 1) - 1;
+    if (left <= 0) pendingCreates.delete(ownerId);
+    else pendingCreates.set(ownerId, left);
+  };
 }
