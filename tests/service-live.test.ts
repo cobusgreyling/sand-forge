@@ -17,7 +17,7 @@ const boxes = vi.hoisted(() => new Map<string, unknown>());
 
 vi.mock("../src/lib/sandbox/bridge", () => bridge);
 vi.mock("../src/lib/sandbox/registry", () => ({
-  countOwned: () => 0,
+  reserveSlot: () => () => {},
   getOwned: (_owner: string, id: string) => boxes.get(id),
   listOwned: () => [...boxes.values()],
   maxSandboxes: () => 3,
