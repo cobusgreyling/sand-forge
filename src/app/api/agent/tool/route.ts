@@ -55,20 +55,27 @@ export async function POST(request: Request) {
         return json({ ok: true, sandbox }, { status: 201 });
       }
       case "write": {
-        if (!body.id || !body.path || body.content == null) {
-          return errorJson("id, path, content required", 400);
+        if (!body.id || typeof body.path !== "string" || typeof body.content !== "string") {
+          return errorJson("id, path, and string content required", 400, "bad_request");
         }
         await writeFile(owner, body.id, body.path, body.content);
         return json({ ok: true, path: body.path });
       }
       case "run": {
-        if (!body.id || body.code == null) {
-          return errorJson("id and code required", 400);
+        if (!body.id || typeof body.code !== "string") {
+          return errorJson("id and string code required", 400, "bad_request");
+        }
+        const language = body.language ?? "python";
+        if (language !== "python" && language !== "bash") {
+          return errorJson("language must be python or bash", 400, "bad_request");
+        }
+        if (body.code.length > 200_000) {
+          return errorJson("Code too large (200KB max).", 413, "payload_too_large");
         }
         const out = await runCodeInSandbox(
           owner,
           body.id,
-          body.language ?? "python",
+          language,
           body.code,
           body.filename,
         );

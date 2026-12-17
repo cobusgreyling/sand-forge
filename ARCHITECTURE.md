@@ -44,4 +44,4 @@ Same auth/CSRF/ownership rules as the studio.
 
 ## Bridge
 
-`python/shore_bridge.py` is a one-shot JSON stdin/stdout process. Streaming runs emit NDJSON events (`stdout` / `stderr` / `done`) before exit.
+`python/shore_bridge.py` is a one-shot JSON stdin/stdout process. Streaming runs emit NDJSON events (`stdout` / `stderr` / `done`) before exit. Bridge stdout is capped at 10MB and stderr at 64KB; a stream that exceeds the stdout cap is killed and reported as an upstream error. A client disconnect aborts the stream and kills the bridge process. A present `HF_TOKEN` keeps status in live mode even when the bridge is unhealthy.

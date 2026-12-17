@@ -9,8 +9,13 @@ import {
 import {
   createMockSandbox,
   killMockSandbox,
+  listMockFiles,
   readMockFile,
+  writeMockFile,
 } from "../src/lib/sandbox/store";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 function jsonRequest(body: string): Request {
   return new Request("http://localhost/api/x", { method: "POST", body });
@@ -101,7 +106,53 @@ describe("mock store errors", () => {
     expect(() => readMockFile(box.id, "../etc/passwd")).toThrowError(
       expect.objectContaining({ status: 400 }),
     );
+    writeMockFile(box.id, "note.txt", "hi");
+    expect(() => readMockFile(box.id, ".")).toThrowError(
+      expect.objectContaining({ status: 400 }),
+    );
+    expect(() => listMockFiles(box.id, "note.txt")).toThrowError(
+      expect.objectContaining({ status: 400 }),
+    );
     killMockSandbox(box.id);
     expect(badRequest("x").status).toBe(400);
+  });
+
+  it("removes a mock workspace even after the in-memory map is cold", () => {
+    const box = createMockSandbox({
+      image: "python:3.12",
+      flavor: "cpu-basic",
+      ownerId: "user:errors",
+    });
+    const root = join(tmpdir(), "shore-mock", box.id);
+    expect(existsSync(root)).toBe(true);
+    const store = globalThis as typeof globalThis & {
+      __shoreMocks?: Map<string, unknown>;
+    };
+    store.__shoreMocks = new Map();
+    expect(killMockSandbox(box.id)).toBe(true);
+    expect(existsSync(root)).toBe(false);
+  });
+});
+
+describe("create input checks", () => {
+  it("rejects idle timeouts that are not bounded integers", async () => {
+    await expect(
+      createSandbox("user:errors", { idleTimeout: 0 }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      createSandbox("user:errors", { idleTimeout: "nope" }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      createSandbox("user:errors", { idleTimeout: 90_000 }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("rejects oversized or non-string run code", async () => {
+    await expect(
+      runCodeInSandbox("user:errors", "mock-x", "python", 12 as unknown as string),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      runCodeInSandbox("user:errors", "mock-x", "python", "x".repeat(200_001)),
+    ).rejects.toMatchObject({ status: 413 });
   });
 });

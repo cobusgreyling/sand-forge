@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { upstream } from "../errors";
 import { maxSandboxes } from "./registry";
 import type {
@@ -150,15 +151,22 @@ export async function callBridge(
 export async function* callBridgeStream(
   payload: Record<string, unknown>,
   timeoutMs = 130_000,
+  signal?: AbortSignal,
 ): AsyncGenerator<BridgeResponse> {
+  if (signal?.aborted) return;
+
   const child = spawnBridge({ ...payload, stream: true });
   const stderr = boundedCollector(MAX_STDERR_BYTES);
+  const decoder = new StringDecoder("utf8");
 
   const queue: BridgeResponse[] = [];
   let buffer = "";
+  let stdoutBytes = 0;
   let wake: (() => void) | null = null;
   let closed = false;
   let timedOut = false;
+  let overflowed = false;
+  let aborted = false;
   let spawnError: Error | null = null;
 
   const notify = () => {
@@ -175,13 +183,40 @@ export async function* callBridgeStream(
     }
   };
 
+  const stopChild = () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
+  };
+
+  const onAbort = () => {
+    aborted = true;
+    stopChild();
+    notify();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill("SIGKILL");
+    stopChild();
   }, timeoutMs);
 
   child.stdout.on("data", (chunk: Buffer) => {
-    buffer += chunk.toString("utf8");
+    if (overflowed || aborted) return;
+    stdoutBytes += chunk.length;
+    if (stdoutBytes > MAX_STDOUT_BYTES) {
+      overflowed = true;
+      stopChild();
+      notify();
+      return;
+    }
+    buffer += decoder.write(chunk);
+    if (Buffer.byteLength(buffer, "utf8") > MAX_STDOUT_BYTES) {
+      overflowed = true;
+      stopChild();
+      notify();
+      return;
+    }
     const parts = buffer.split("\n");
     buffer = parts.pop() ?? "";
     parts.forEach(enqueue);
@@ -194,7 +229,10 @@ export async function* callBridgeStream(
     notify();
   });
   child.on("close", () => {
-    enqueue(buffer);
+    if (!overflowed && !aborted) {
+      buffer += decoder.end();
+      enqueue(buffer);
+    }
     buffer = "";
     closed = true;
     notify();
@@ -202,16 +240,21 @@ export async function* callBridgeStream(
 
   try {
     for (;;) {
+      if (aborted || signal?.aborted) return;
       while (queue.length) {
         const item = queue.shift()!;
         yield item;
         if (item.event === "done" || item.ok === false) return;
       }
       if (closed) {
+        if (aborted || signal?.aborted) return;
         if (spawnError) {
           throw upstream(`Failed to start bridge: ${(spawnError as Error).message}`);
         }
         if (timedOut) throw upstream(`Bridge timed out after ${timeoutMs}ms`);
+        if (overflowed) {
+          throw upstream(`Bridge output exceeded ${MAX_STDOUT_BYTES} bytes`);
+        }
         throw upstream(
           stderr.text.trim() || "Bridge stream ended without a result.",
         );
@@ -222,9 +265,8 @@ export async function* callBridgeStream(
     }
   } finally {
     clearTimeout(timer);
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-    }
+    signal?.removeEventListener("abort", onAbort);
+    stopChild();
   }
 }
 
@@ -246,24 +288,38 @@ export async function bridgeStatus(): Promise<ShoreStatus> {
     };
   }
 
-  const res = await callBridge({ op: "status" }, 20_000);
-  if (!res.ok) {
+  try {
+    const res = await callBridge({ op: "status" }, 20_000);
+    if (!res.ok) {
+      return {
+        mode: "live",
+        has_token: true,
+        hub_ok: false,
+        message:
+          res.error ||
+          "Live bridge failed. A token is set, so creates still target Hugging Face.",
+        ...base,
+      };
+    }
+
     return {
-      mode: "mock",
+      mode: "live",
+      has_token: true,
+      hub_ok: Boolean(res.hub_ok),
+      message: res.message || "Ready.",
+      ...base,
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Live bridge failed.";
+    return {
+      mode: "live",
       has_token: true,
       hub_ok: false,
-      message: res.error || "Live bridge failed; falling back to mock.",
+      message: `${message} A token is set, so creates still target Hugging Face.`,
       ...base,
     };
   }
-
-  return {
-    mode: res.mode === "live" ? "live" : "mock",
-    has_token: Boolean(res.has_token),
-    hub_ok: Boolean(res.hub_ok),
-    message: res.message || "Ready.",
-    ...base,
-  };
 }
 
 export async function bridgeCreate(input: {
@@ -327,10 +383,12 @@ export async function* bridgeRunArgvStream(
   id: string,
   argv: string[],
   timeout = 60,
+  signal?: AbortSignal,
 ): AsyncGenerator<{ event: string; data?: string; result?: RunResult }> {
   for await (const msg of callBridgeStream(
     { op: "run", id, argv, timeout },
     (timeout + 30) * 1000,
+    signal,
   )) {
     if (msg.ok === false) {
       throw upstream(msg.error || "Stream failed");

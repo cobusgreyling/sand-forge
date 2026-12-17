@@ -56,6 +56,33 @@ function assertLanguage(language: string): asserts language is "python" | "bash"
   }
 }
 
+const DEFAULT_IDLE_TIMEOUT = 600;
+const MAX_IDLE_TIMEOUT = 86_400;
+
+function parseIdleTimeout(value: number | string | null | undefined): number {
+  if (value === undefined || value === null || value === "") {
+    return DEFAULT_IDLE_TIMEOUT;
+  }
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_IDLE_TIMEOUT) {
+    throw badRequest(
+      `idleTimeout must be an integer from 1 to ${MAX_IDLE_TIMEOUT} seconds`,
+    );
+  }
+  return parsed;
+}
+
+function assertCode(code: unknown): asserts code is string {
+  if (typeof code !== "string") {
+    throw badRequest(
+      "Provide code to run. Arbitrary shell cmd is not available on the public API.",
+    );
+  }
+  if (code.length > 200_000) {
+    throw payloadTooLarge("Code too large (200KB max).");
+  }
+}
+
 export async function getStatus(): Promise<ShoreStatus> {
   return bridgeStatus();
 }
@@ -80,6 +107,7 @@ export async function createSandbox(
   const image = input?.image ?? "python:3.12";
   const flavor = input?.flavor ?? "cpu-basic";
   assertImageFlavor(image, flavor);
+  const idleTimeout = parseIdleTimeout(input?.idleTimeout);
 
   const release = reserveSlot(ownerId);
   try {
@@ -87,7 +115,7 @@ export async function createSandbox(
       image,
       flavor,
       label: input?.label,
-      idleTimeout: input?.idleTimeout ?? 600,
+      idleTimeout,
       ownerId,
     };
     const box =
@@ -186,6 +214,7 @@ export async function runCodeInSandbox(
   code: string,
   filename?: string,
 ): Promise<{ result: RunResult; path: string }> {
+  assertCode(code);
   const run = prepareRun(language, filename);
   const box = await requireOwnedSandbox(ownerId, id);
 
@@ -205,19 +234,24 @@ export async function* streamCodeInSandbox(
   language: "python" | "bash",
   code: string,
   filename?: string,
+  signal?: AbortSignal,
 ): AsyncGenerator<{ event: string; data?: string; result?: RunResult; path?: string }> {
+  assertCode(code);
   const run = prepareRun(language, filename);
   const box = await requireOwnedSandbox(ownerId, id);
+  if (signal?.aborted) return;
 
   if (box.mode === "mock") {
     for await (const ev of streamMockScript(id, run.language, run.file, code)) {
+      if (signal?.aborted) return;
       yield { ...ev, path: run.file };
     }
     return;
   }
 
   await stageLiveScript(id, run.path, code);
-  for await (const ev of bridgeRunArgvStream(id, run.argv)) {
+  if (signal?.aborted) return;
+  for await (const ev of bridgeRunArgvStream(id, run.argv, 60, signal)) {
     yield { ...ev, path: run.path };
   }
 }
@@ -249,6 +283,7 @@ export async function writeFile(
   content: string,
 ): Promise<void> {
   await requireOwnedSandbox(ownerId, id);
+  if (typeof content !== "string") throw badRequest("content must be a string");
   if (content.length > 200_000) throw payloadTooLarge("File too large (200KB max).");
   if (id.startsWith("mock-")) {
     writeMockFile(id, path, content);

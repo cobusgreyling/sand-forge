@@ -78,6 +78,8 @@ All variables are optional; see [`.env.example`](./.env.example).
 | `SHORE_CONNECT_TTL_MS` | `30000` | How long a live reconnect is trusted before re-checking |
 | `SHORE_PYTHON` / `SHORE_BRIDGE_PATH` | `python3` / `python/shore_bridge.py` | Bridge interpreter and script |
 
+Idle timeout on create is an integer from 1 to 86400 seconds (default 600). Streamed bridge output is capped at 10MB, matching non-stream runs.
+
 ## Errors
 
 Failures return `{ "error": string, "code": string }` with a meaningful status:
