@@ -102,6 +102,60 @@ describe("callBridgeStream", () => {
     ]);
   });
 
+  it("rejects a stream that exceeds the stdout cap and kills the child", async () => {
+    const pidFile = join(dir, "overflow-pid");
+    fakeBridge(`
+      require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      const chunk = "x".repeat(1024 * 1024);
+      for (let i = 0; i < 12; i++) {
+        console.log(JSON.stringify({ event: "stdout", data: chunk }));
+      }
+      setInterval(() => {}, 1000);
+    `);
+    await expect(collect(callBridgeStream({ op: "run" }))).rejects.toMatchObject({
+      status: 502,
+      message: expect.stringMatching(/exceeded/),
+    });
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    const deadline = Date.now() + 2000;
+    let alive = true;
+    while (alive && Date.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+        await new Promise((r) => setTimeout(r, 25));
+      } catch {
+        alive = false;
+      }
+    }
+    expect(alive).toBe(false);
+  });
+
+  it("stops the child when the caller aborts", async () => {
+    const pidFile = join(dir, "abort-pid");
+    fakeBridge(`
+      require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      console.log(JSON.stringify({event:"stdout",data:"a"}));
+      setInterval(() => {}, 1000);
+    `);
+    const abort = new AbortController();
+    const stream = callBridgeStream({ op: "run" }, 5_000, abort.signal);
+    await stream.next();
+    abort.abort();
+    await stream.return(undefined);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    const deadline = Date.now() + 2000;
+    let alive = true;
+    while (alive && Date.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+        await new Promise((r) => setTimeout(r, 25));
+      } catch {
+        alive = false;
+      }
+    }
+    expect(alive).toBe(false);
+  });
+
   it("kills the child when the consumer stops early", async () => {
     const pidFile = join(dir, "pid");
     fakeBridge(`

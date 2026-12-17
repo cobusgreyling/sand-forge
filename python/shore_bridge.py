@@ -11,6 +11,16 @@ from typing import Any
 
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
+MAX_STDOUT_BYTES = 10 * 1024 * 1024
+MAX_STDERR_BYTES = 64 * 1024
+
+
+def _clip_text(text: str, limit: int) -> str:
+    raw = (text or "").encode("utf-8")
+    if len(raw) <= limit:
+        return text or ""
+    return raw[:limit].decode("utf-8", "ignore")
+
 
 def _ok(payload: dict[str, Any]) -> None:
     print(json.dumps({"ok": True, **payload}), flush=True)
@@ -116,16 +126,36 @@ def cmd_run(req: dict[str, Any]) -> None:
 
     stdout_buf: list[str] = []
     stderr_buf: list[str] = []
+    stdout_bytes = 0
+    stderr_bytes = 0
+
+    def _take(chunk: str, used: int, limit: int) -> tuple[str, int]:
+        raw = chunk.encode("utf-8")
+        room = limit - used
+        if room <= 0:
+            return "", used
+        if len(raw) > room:
+            chunk = raw[:room].decode("utf-8", "ignore")
+            return chunk, limit
+        return chunk, used + len(raw)
 
     def on_stdout(chunk: str) -> None:
-        stdout_buf.append(chunk)
+        nonlocal stdout_bytes
+        kept, stdout_bytes = _take(chunk, stdout_bytes, MAX_STDOUT_BYTES)
+        if not kept:
+            return
+        stdout_buf.append(kept)
         if stream:
-            _event("stdout", data=chunk)
+            _event("stdout", data=kept)
 
     def on_stderr(chunk: str) -> None:
-        stderr_buf.append(chunk)
+        nonlocal stderr_bytes
+        kept, stderr_bytes = _take(chunk, stderr_bytes, MAX_STDERR_BYTES)
+        if not kept:
+            return
+        stderr_buf.append(kept)
         if stream:
-            _event("stderr", data=chunk)
+            _event("stderr", data=kept)
 
     try:
         result = sbx.run(
@@ -138,8 +168,8 @@ def cmd_run(req: dict[str, Any]) -> None:
         )
         payload = {
             "exit_code": result.exit_code,
-            "stdout": result.stdout or "".join(stdout_buf),
-            "stderr": result.stderr or "".join(stderr_buf),
+            "stdout": _clip_text(result.stdout or "".join(stdout_buf), MAX_STDOUT_BYTES),
+            "stderr": _clip_text(result.stderr or "".join(stderr_buf), MAX_STDERR_BYTES),
         }
         if stream:
             _event("done", **payload)
@@ -148,8 +178,14 @@ def cmd_run(req: dict[str, Any]) -> None:
     except SandboxCommandError as exc:
         payload = {
             "exit_code": getattr(exc, "exit_code", 1) or 1,
-            "stdout": getattr(exc, "stdout", "") or "".join(stdout_buf),
-            "stderr": getattr(exc, "stderr", "") or str(exc),
+            "stdout": _clip_text(
+                getattr(exc, "stdout", "") or "".join(stdout_buf),
+                MAX_STDOUT_BYTES,
+            ),
+            "stderr": _clip_text(
+                getattr(exc, "stderr", "") or str(exc),
+                MAX_STDERR_BYTES,
+            ),
         }
         if stream:
             _event("done", **payload)

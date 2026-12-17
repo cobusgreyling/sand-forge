@@ -27,12 +27,13 @@ export async function POST(request: Request, { params }: Params) {
         "bad_request",
       );
     }
+    const code = body.code;
 
     const language = body.language ?? "python";
     if (language !== "python" && language !== "bash") {
       return errorJson("language must be python or bash", 400, "bad_request");
     }
-    if (body.code.length > 200_000) {
+    if (code.length > 200_000) {
       return errorJson("Code too large (200KB max).", 413, "payload_too_large");
     }
 
@@ -45,7 +46,7 @@ export async function POST(request: Request, { params }: Params) {
         ownerKey(auth.user),
         id,
         language,
-        body.code,
+        code,
         body.filename,
       );
       return json({ result, path });
@@ -53,6 +54,9 @@ export async function POST(request: Request, { params }: Params) {
 
     const encoder = new TextEncoder();
     const owner = ownerKey(auth.user);
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    request.signal.addEventListener("abort", stop, { once: true });
     const readable = new ReadableStream({
       async start(controller) {
         try {
@@ -60,14 +64,17 @@ export async function POST(request: Request, { params }: Params) {
             owner,
             id,
             language,
-            body.code!,
+            code,
             body.filename,
+            abort.signal,
           )) {
+            if (abort.signal.aborted) break;
             controller.enqueue(
               encoder.encode(`${JSON.stringify(ev)}\n`),
             );
           }
         } catch (error) {
+          if (abort.signal.aborted) return;
           const message =
             error instanceof ShoreError ? error.message : "Stream failed";
           if (!(error instanceof ShoreError)) {
@@ -79,8 +86,12 @@ export async function POST(request: Request, { params }: Params) {
             ),
           );
         } finally {
+          request.signal.removeEventListener("abort", stop);
           controller.close();
         }
+      },
+      cancel() {
+        stop();
       },
     });
 

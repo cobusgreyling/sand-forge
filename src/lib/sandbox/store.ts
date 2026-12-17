@@ -74,6 +74,9 @@ export function writeMockFile(id: string, path: string, content: string): void {
     throw payloadTooLarge("File too large for mock sandbox (200KB max).");
   }
   const target = assertInsideRoot(box.root, path);
+  if (existsSync(target) && statSync(target).isDirectory()) {
+    throw badRequest(`Path is a directory: ${path}`);
+  }
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, content, "utf8");
 }
@@ -83,11 +86,15 @@ export function readMockFile(id: string, path: string): string {
   if (!box) throw notFound(`Sandbox not found: ${id}`);
   const target = assertInsideRoot(box.root, path);
   try {
+    if (existsSync(target) && statSync(target).isDirectory()) {
+      throw badRequest(`Path is a directory: ${path}`);
+    }
     return readFileSync(target, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw notFound(`File not found: ${path}`);
-    }
+    if (error && typeof error === "object" && "status" in error) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") throw notFound(`File not found: ${path}`);
+    if (code === "EISDIR") throw badRequest(`Path is a directory: ${path}`);
     throw error;
   }
 }
@@ -97,6 +104,9 @@ export function listMockFiles(id: string, path = "."): FileEntry[] {
   if (!box) throw notFound(`Sandbox not found: ${id}`);
   const dir = path === "." || path === "/" ? box.root : assertInsideRoot(box.root, path);
   if (!existsSync(dir)) return [];
+  if (!statSync(dir).isDirectory()) {
+    throw badRequest(`Path is not a directory: ${path}`);
+  }
   return readdirSync(dir)
     .slice(0, 100)
     .map((name) => {
@@ -180,11 +190,18 @@ export async function runMockScript(
   return simulateScript(language, code);
 }
 
+const MOCK_ID = /^mock-[A-Za-z0-9-]+$/;
+
+function mockRoot(id: string): string {
+  return join(tmpdir(), "shore-mock", id);
+}
+
 export function killMockSandbox(id: string): boolean {
   const box = boxes().get(id);
-  if (!box) return false;
+  if (!box && !MOCK_ID.test(id)) return false;
+  const root = box?.root ?? mockRoot(id);
   try {
-    rmSync(box.root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   } catch {
     // ignore
   }
@@ -195,7 +212,7 @@ export function killMockSandbox(id: string): boolean {
 export function hydrateMockFromRegistry(box: ShoreSandbox): void {
   if (!box.id.startsWith("mock-")) return;
   if (boxes().has(box.id)) return;
-  const root = join(tmpdir(), "shore-mock", box.id);
+  const root = mockRoot(box.id);
   mkdirSync(root, { recursive: true });
   boxes().set(box.id, { ...box, root });
 }

@@ -61,6 +61,12 @@ export function ShoreStudio() {
   const scroller = useRef<HTMLDivElement>(null);
   const booted = useRef(false);
   const sessionRef = useRef<Session | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  const fileRequest = useRef(0);
+
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
 
   const active = useMemo(
     () => sandboxes.find((s) => s.id === activeId) ?? null,
@@ -108,12 +114,15 @@ export function ShoreStudio() {
   }
 
   async function refreshFiles(id: string, path = filePath) {
+    const requestId = ++fileRequest.current;
     const res = await fetch(
       `/api/sandboxes/${id}/files?path=${encodeURIComponent(path)}`,
       { credentials: "include" },
     );
-    if (!res.ok) return;
+    if (!res.ok || requestId !== fileRequest.current) return;
+    if (activeIdRef.current !== id) return;
     const data = (await res.json()) as { entries: FileEntry[] };
+    if (requestId !== fileRequest.current || activeIdRef.current !== id) return;
     setFiles(data.entries ?? []);
   }
 
@@ -146,7 +155,10 @@ export function ShoreStudio() {
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { entries?: FileEntry[] } | null) => {
-        if (data) setFiles(data.entries ?? []);
+        if (!data || controller.signal.aborted) return;
+        if (activeIdRef.current !== activeId) return;
+        fileRequest.current += 1;
+        setFiles(data.entries ?? []);
       })
       .catch(() => {
         // aborted by a newer selection, or a transient network failure
@@ -265,7 +277,7 @@ export function ShoreStudio() {
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error || "Kill failed");
       setSandboxes((prev) => prev.filter((s) => s.id !== id));
-      if (activeId === id) {
+      if (activeIdRef.current === id) {
         setActiveId(null);
         setFiles([]);
       }
@@ -280,16 +292,20 @@ export function ShoreStudio() {
   }
 
   async function openFile(entry: FileEntry) {
-    if (!activeId || entry.type !== "file") {
+    const id = activeIdRef.current;
+    if (!id || entry.type !== "file") {
       if (entry.type === "dir") setFilePath(entry.path);
       return;
     }
+    const requestId = ++fileRequest.current;
     const res = await fetch(
-      `/api/sandboxes/${activeId}/files?read=${encodeURIComponent(entry.path)}`,
+      `/api/sandboxes/${id}/files?read=${encodeURIComponent(entry.path)}`,
       { credentials: "include" },
     );
-    if (!res.ok) return;
+    if (!res.ok || requestId !== fileRequest.current) return;
+    if (activeIdRef.current !== id) return;
     const data = (await res.json()) as { content: string };
+    if (requestId !== fileRequest.current || activeIdRef.current !== id) return;
     setCode(data.content);
     setLanguage(entry.name.endsWith(".sh") ? "bash" : "python");
     pushLine(setLines, "meta", `opened ${entry.path}`);
